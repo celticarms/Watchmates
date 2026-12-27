@@ -1,0 +1,6 @@
+id = "watchmates"
+name = "Watchmates"
+version = "0.4.1"
+author = "celticarms"
+description = "Direct IP co-op test for up to eight players. Temporary UPnP and private join codes. Independent simulations."
+assets = []

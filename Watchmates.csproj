@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.4.1</Version>
+    <Authors>celticarms</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PathMap>$(MSBuildProjectDirectory)=.</PathMap>
+    <DefaultItemExcludes>$(DefaultItemExcludes);relay/**;connector/**;.tools/**;tests/**;refs/**;mod/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Direct.cs;Gateway.cs;Helm.cs;Link.cs;Menu.cs;Mod.cs;Orders.cs" />
+    <Reference Include="refs/*.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="Package" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="mod/Code" />
+  </Target>
+</Project>
+
+

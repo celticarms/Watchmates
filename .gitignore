@@ -1,0 +1,7 @@
+.tools/
+refs/
+bin/
+obj/
+mod/Code/
+*.zip
+session.txt
