@@ -40,6 +40,58 @@ public sealed partial class Mod
         } finally { MoleManager.ReleaseThreads(); }
     }
 
+    static FireCell[] CaptureFires(){
+        var fires=new List<FireCell>();
+        foreach(var grid in GridBaseHandler.AllGridBases){
+            if(grid.PeekReferenceId<=0 || grid.BurningCellCount==0)continue;
+            foreach(var burning in grid.BurningCells){
+                var c=burning.Cell;
+                fires.Add(new(grid.PeekReferenceId,c.X,c.Y,grid.FireAt(c),grid.FuelAt(c)));
+            }
+        }
+        return fires.ToArray();
+    }
+
+    // Complete sparse snapshots. A missing cell was extinguished, and a missing
+    // progress entry means the job stopped or the resource was exhausted.
+    static void ApplyFires(FireCell[] fires){
+        foreach(var grid in GridBaseHandler.AllGridBases){
+            if(grid.PeekReferenceId<=0)continue;
+            if(grid.BurningCellCount==0 && fires.Length==0)continue;
+            var remaining=new Dictionary<(int,int),FireCell>();
+            foreach(var f in fires)
+                if(f.Grid==grid.PeekReferenceId && f.Fire!=0 && !grid.IsOutOfBounds(new Grid2(f.X,f.Y)))
+                    remaining[(f.X,f.Y)]=f;
+            var clear=new List<LocalGridCoord>();
+            foreach(var burning in grid.BurningCells){
+                var c=burning.Cell;
+                if(!remaining.ContainsKey((c.X,c.Y)))clear.Add(c);
+            }
+            foreach(var f in remaining.Values){
+                LocalGridCoord c=new Grid2(f.X,f.Y);
+                if(grid.FireAt(c)!=f.Fire || grid.FuelAt(c)!=f.Fuel)grid.WriteFire(c,f.Fire,f.Fuel);
+            }
+            foreach(var c in clear)grid.WriteFire(c,0,0);
+        }
+    }
+
+    static HarvestWork[] CaptureWork(List<Thing> all){
+        var work=new List<HarvestWork>();
+        foreach(var t in all)
+            if(t is IHarvestable h && h.WorkDone>0 && float.IsFinite(h.WorkDone))
+                work.Add(new(t.ReferenceId,h.WorkDone));
+        return work.ToArray();
+    }
+
+    static void ApplyWork(List<Thing> all,HarvestWork[] work){
+        var progress=new Dictionary<long,float>();
+        foreach(var row in work)
+            if(float.IsFinite(row.Done) && row.Done>0)progress[row.Id]=row.Done;
+        foreach(var t in all)
+            if(t is IHarvestable h && !t.IsDestroying)
+                h.WorkDone=Math.Min(progress.GetValueOrDefault(t.ReferenceId),Math.Max(0,h.WorldRequired));
+    }
+
     static Authority CaptureAuthority()
     {
         var all=Objects();
@@ -49,7 +101,7 @@ public sealed partial class Mod
         var deposits=TerrainManager.Features.Where(n=>!n.IsDestroying && n.ReferenceId>0)
             .Select(n=>n.ReferenceId).ToArray();
         return new(serial+1,all.OfType<Item>().Select(i=>i.ReferenceId).ToArray(),
-            Identity(all),damage,CaptureWater(),simulation,deposits);
+            Identity(all),damage,CaptureWater(),simulation,deposits,CaptureFires(),CaptureWork(all));
     }
     static void ReconcileAuthority(Authority state)
     {
@@ -63,6 +115,8 @@ public sealed partial class Mod
                 }
             all.RemoveAll(o=>o.IsDestroying || o is ResourceSource && !present.Contains(o.ReferenceId));
         }
+        if(state.Fires is {} fires)ApplyFires(fires);
+        if(state.Work is {} work)ApplyWork(all,work);
         var impacts=state.Damage.ToDictionary(x=>x.Id,x=>x.Damage);
         foreach(var t in all.OfType<Structure>()){
             float d=impacts.GetValueOrDefault(t.ReferenceId);
@@ -85,18 +139,25 @@ public sealed partial class Mod
         }
     }
     static bool needsRecovery;
-    static void Recover()
+    static readonly Queue<long> rosterRefreshes=new();
+    static void Recover(bool rosterChange=false)
     {
         long now=Environment.TickCount64;
-        if(lastRecovery!=0 && now-lastRecovery<12000)throw new IOException("Repeated checkpoint mismatch.");
-        lastRecovery=now;
+        if(rosterChange){
+            while(rosterRefreshes.TryPeek(out var t) && now-t>=12000)rosterRefreshes.Dequeue();
+            if(rosterRefreshes.Count>=8)throw new IOException("Repeated roster refresh loop.");
+            rosterRefreshes.Enqueue(now);
+        }else{
+            if(lastRecovery!=0 && now-lastRecovery<12000)throw new IOException("Repeated checkpoint mismatch.");
+            lastRecovery=now;
+        }
         GameManager.GameSpeed=GameSpeed.Paused;
         vessel=null;
         ResetWorld();
         link=link!.Reconnect();
         reloading=true;
         oldWorld=GameManager.PlayerSubmarine;
-        log("Requesting authoritative world replacement.");
+        log(rosterChange?"Crew or schedules changed. Refreshing checkpoint.":"Requesting authoritative world replacement.");
     }
     static bool reloading;
     static long serial, received, nextStock;
@@ -118,8 +179,40 @@ public sealed partial class Mod
         clockRate=1;
     }
 
+    // Visibility only. Preserve the native clamp movement, targeting and release logic.
+    static readonly AccessTools.FieldRef<PortGridBase,float> railMin=AccessTools.FieldRefAccess<PortGridBase,float>("_scaffoldMinWorldX");
+    static readonly AccessTools.FieldRef<PortGridBase,float> railMax=AccessTools.FieldRefAccess<PortGridBase,float>("_scaffoldMaxWorldX");
+    static readonly Func<PortClamp,LocalGridCoord,ClampFooting> footing=
+        AccessTools.Method(typeof(PortClamp),"CellUnderClamp").CreateDelegate<Func<PortClamp,LocalGridCoord,ClampFooting>>();
+    static bool DockVisible(PortGridBase port){
+        if(!GameManager.IsDocked || !port.HasDockWinches)return false;
+        if(port.PortClampsLocked || port.BothClampsAttached)return true;
+        var ship=GameManager.PlayerSubmarine;
+        if(ship is null || leftWinch(port)?.PortClamp is not {} clamp)return false;
+        float lo=railMin(port),hi=railMax(port);
+        if(hi<=lo)return true; // Rail not initialized during loading.
+        var head=headPosition(clamp);
+        var left=ship.AsLocalPosition(new WorldPosition(lo,head.Y));
+        var right=ship.AsLocalPosition(new WorldPosition(hi,head.Y));
+        var bounds=ship.LocalBounds;
+        int first=Math.Max((int)MathF.Round(left.X),(int)MathF.Round(bounds.Min.X));
+        int last=Math.Min((int)MathF.Round(right.X),(int)MathF.Round(bounds.Max.X));
+        for(int x=first;x<=last;x++)
+            for(int y=(int)MathF.Round(bounds.Max.Y);y>=(int)MathF.Round(bounds.Min.Y);y--){
+                var cell=footing(clamp,new Grid2(x,y));
+                if(cell==ClampFooting.Hull)return true;
+                if(cell==ClampFooting.Blocked)break;
+            }
+        return false;
+    }
+    static void FilterDock(ref PortGridBase? __result){
+        if(link?.Streaming==true && __result is {} p && !DockVisible(p))__result=null;
+    }
     static void HookWorld(Harmony harmony)
     {
+        if(!dedicated)
+            harmony.Patch(AccessTools.Method(typeof(GameManager).Assembly.GetType("Torpedia.Ui.ThingWindows"),"DockWinches"),
+                postfix:new HarmonyMethod(typeof(Mod),nameof(FilterDock)));
         foreach(var method in new[]{"PortWinchIn","PortWinchOut","MoveLeftWinch","MoveRightWinch"})
             harmony.Patch(AccessTools.Method(typeof(PortGridBase),method),
                 prefix:new HarmonyMethod(typeof(Mod),nameof(RequestWinch)));
@@ -289,7 +382,7 @@ public sealed partial class Mod
                 h.CurrentHealth,h.Calories.Kcal,h.Rest,h.OnPlayerVessel?0:h.EmbarkedGridBase?.PeekReferenceId??-1,
                 h.IsInWater,h.HeadUnderWater,h.OxygenTimeout,h.CurrentBed?.ReferenceId??0,ActiveGear(h))).ToArray(),stock,builds,latest,link?.Persistent==true?CaptureActors():null,
                 sub.Helm?.Operator?.ReferenceId??0,sub.Helm?.IsOperatorInPosition==true,sub.Helm?.IsManned==true,
-                Cable(true),Cable(false));
+                Cable(true),Cable(false),GameManager.Instance.Currency,CurrentMarket());
     }
 
     // A short segment from the current displayed position to the next authoritative pose.
@@ -394,6 +487,10 @@ public sealed partial class Mod
         if((positions && (Math.Abs(w.X-pos.X)>64 || Math.Abs(w.Y-pos.Y)>64)) || Math.Abs(w.Vx)>1000 ||
            Math.Abs(w.Vy)>1000 || Math.Abs(w.Spin)>100)
             throw new InvalidDataException("Vessels too far apart. Reload the same save.");
+        if(link.Streaming){
+            if(w.Balance is int balance)GameManager.Instance.Currency=balance;
+            if(w.Shop is {} shop)SyncMarket(shop);
+        }
         if(w.Locked is bool locked)
         {
             if(Dock is not {HasDockWinches:true} port)throw new InvalidDataException("Dock mismatch.");

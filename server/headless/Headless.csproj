@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>0.24.0</Version>
+    <Version>0.31.0</Version>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
     <Nullable>annotations</Nullable>
     <AssemblyName>Watchmates.Headless</AssemblyName>
@@ -9,9 +9,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../SupportedGame.cs" />
     <Reference Include="../../refs/*.dll" Exclude="../../refs/0Harmony.dll" Private="false" />
     <Reference Include="../../refs/0Harmony.dll" />
-    <Compile Include="../../WorldSync.cs;../../Simulation.cs;../../Direct.cs;../../Gateway.cs;../../Helm.cs;../../Movement.cs;../../Link.cs;../../Menu.cs;../../Mod.cs;../../WindowFocus.cs;../../Orders.cs;../../Dedicated.cs" />
+    <Compile Include="../../WorldSync.cs;../../Simulation.cs;../../Direct.cs;../../Gateway.cs;../../Helm.cs;../../Movement.cs;../../Link.cs;../../Menu.cs;../../Mod.cs;../../WindowFocus.cs;../../JoinWindow.cs;../../Orders.cs;../../Dedicated.cs" />
   </ItemGroup>
 </Project>
 

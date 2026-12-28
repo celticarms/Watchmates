@@ -66,6 +66,25 @@ public sealed partial class Mod
     {
         if (Local(__instance)) delta+=__0;
     }
+    // Ownership reserves the seat, not the task. Release manual overrides
+    // without interrupting normal AI jobs, meals, sleep or medical recovery.
+    static void ReturnOfflineCrew(List<Human> crew)
+    {
+        var helm=GameManager.PlayerSubmarine?.Helm;
+        foreach(var h in crew){
+            if(!link!.OfflineOwner(h.ReferenceId))continue;
+            if(h.IsOnMoveOrder)h.ClearMoveOrder();
+            if(!ReferenceEquals(helm?.Operator,h))continue;
+            remoteDirection=0;
+            expires=0;
+            steeringWorker=0;
+            if(h.Task?.GetType().Name=="OperateTask"){
+                h.Task.Cancel();
+                log($"Released helm for offline worker {h.ReferenceId}");
+            }
+        }
+    }
+
     static void SendHelm()
     {
         // Replicas skip the local simulation, including GridTickManager.Update.

@@ -208,10 +208,10 @@ public sealed partial class Mod
                     checkpoints.Poll();
                     if(serve && GameManager.GameState is (GameState.Running or GameState.Paused)){
                         dirty |= link.Players>0;
-                        if(link.Joining)UpdateServerPause(0);
+                        // A loading guest does not stop a player already in the world.
                         // A world event can pause the game without an interactive
                         // host to dismiss it. Resume only an occupied live world.
-                        else if(link.Players>0 && resumeSpeed==null && !checkpoints.Busy &&
+                        if(link.Players>0 && resumeSpeed==null && !checkpoints.Busy &&
                                 GameManager.GameState==GameState.Paused && GameManager.GameSpeed==GameSpeed.Paused &&
                                 GameManager.PlayerSubmarine is not null && !quit.IsCancellationRequested){
                             Console.WriteLine($"Resuming occupied headless world at {GameTime.TotalGameTime:F3}");

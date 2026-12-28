@@ -9,7 +9,7 @@ AppDomain.CurrentDomain.AssemblyResolve+=(_,e)=>{
 };
 var asm=Assembly.LoadFrom(Path.Combine(refs,"Torpedia.dll"));
 Console.WriteLine(asm.FullName);
-if(asm.GetName().Version?.ToString()!="0.1.6091.0") throw new NotSupportedException("Review startup sequence for this build first.");
+if(asm.GetName().Version?.ToString()!=SupportedGame.Version) throw new NotSupportedException("Review startup sequence for this build first.");
 if(args.Contains("--host"))return await HostTest.Run(asm);
 Type Find(string name)=>asm.GetType("Torpedia."+name,true);
 var game=Find("App.Game");

@@ -10,6 +10,7 @@ public sealed partial class Mod
     static string message="";
     static Task<(Settings Config,IPAddress? Gateway)>? starting;
     static bool autoMap=true;
+    static bool streamHost;
     static int profileSlot=1;
     static Torpedia.Human? MyWorker {
         get {
@@ -40,10 +41,85 @@ public sealed partial class Mod
         return summary+(warning==""?"":" | "+warning+(h.HeadUnderWater?" - surface now":" - refill before diving"));
     }
 
+    static long selectedCrew;
+    static bool watching,creating;
+    static ImInputString? customName;
+    static void DrawStats(string[] traits,int[] levels){
+        ImGui.Text("Traits");
+        if(traits.Length==0)ImGui.Text("None");
+        foreach(var trait in traits)ImGui.Text("  "+trait);
+        ImGui.Separator();
+        var skills=Enum.GetValues<Torpedia.Skill>();
+        for(int i=0;i<Math.Min(skills.Length,levels.Length);i++){
+            if(i%2==1)ImGui.SameLine(220);
+            ImGui.Text($"{skills[i]}   {levels[i]}");
+        }
+        ImGui.Separator();
+    }
+    static void PickCrew(Link guest)
+    {
+        if(guest.Character!=0 || (guest.Choices.Length==0 && !guest.CanCreate) || watching)return;
+        ImGui.SetNextWindowPos(new float2(300,230),ImGuiCond.Once);
+        bool visible=ImGui.Begin("Choose your crew member",ImGuiWindowFlags.AlwaysAutoResize);
+        try{
+            if(!visible)return;
+            ImGui.Text("Choose an available sailor. Your profile keeps this character on reconnect.");
+            var options=Objects().OfType<Torpedia.Human>()
+                .Where(h=>guest.Choices.Contains(h.ReferenceId) && h.IsWorker && !h.IsDead).OrderBy(h=>h.ReferenceId).ToArray();
+            if(guest.CanCreate){
+                if(!creating && ImGui.Button("Create new sailor")){
+                    creating=true;
+                    if(guest.Preview==null)guest.Submit(new("roll-sailor"));
+                }
+                if(creating){
+                    if(guest.Preview is {} preview){
+                        ImGui.Text("Rolled name   "+preview.Name);
+                        customName??=new ImInputString(128,"");
+                        ImGui.InputText("Custom name (optional)",customName);
+                        DrawStats(preview.Traits,preview.Skills);
+                        if(ImGui.Button("Reroll traits and skills"))guest.Submit(new("roll-sailor"));
+                        ImGui.SameLine();
+                        if(ImGui.Button("Create and play")){
+                            guest.Submit(new("create-sailor",Target:preview.Roll,Def:customName.ToString()));
+                            MoveNotice("Request sent. Waiting for server.");
+                        }
+                        ImGui.Text("Reroll replaces the entire sailor. Your custom name stays.");
+                        ImGui.Text("Your sailor joins the current crew immediately.");
+                    }else ImGui.Text("Rolling a new sailor...");
+                    if(guest.CreationError is {} reason)ImGui.Text(reason);
+                    if(ImGui.Button("Back"))creating=false;
+                    return;
+                }
+                ImGui.Separator();
+            }
+            if(options.Length==0){
+                if(ImGui.Button("Spectate for now"))watching=true;
+                return;
+            }
+            if(!options.Any(h=>h.ReferenceId==selectedCrew))selectedCrew=options[0].ReferenceId;
+            for(int i=0;i<options.Length;i++){
+                var h=options[i];
+                if(i%3!=0)ImGui.SameLine();
+                if(ImGui.Button(h.DisplayName+"###candidate"+h.ReferenceId))selectedCrew=h.ReferenceId;
+            }
+            var choice=options.First(h=>h.ReferenceId==selectedCrew);
+            ImGui.Separator();
+            ImGui.Text(choice.DisplayName);
+            DrawStats(choice.Persona.TraitsView.ToArray().Select(t=>t.Name).ToArray(),
+                Enum.GetValues<Torpedia.Skill>().Select(s=>choice.Persona.SkillLevel(s)).ToArray());
+            if(ImGui.Button("Play as "+choice.DisplayName+"###claim")){
+                guest.Submit(new("choose",choice.ReferenceId));
+                MoveNotice("Character requested");
+            }
+            ImGui.SameLine();
+            if(ImGui.Button("Spectate for now"))watching=true;
+        }finally{ImGui.End();}
+    }
     static void PingOverlay()
     {
         if(dedicated || vessel==null || link is not {Streaming:true,Host:false} guest)return;
-        ImGui.SetNextWindowPos(new float2(438,80),ImGuiCond.Once);
+        PickCrew(guest);
+        ImGui.SetNextWindowPos(new float2(286,168),ImGuiCond.Once);
         var visible=ImGui.Begin("Watchmates server ping",ImGuiWindowFlags.AlwaysAutoResize |
             ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoFocusOnAppearing);
         try{
@@ -52,6 +128,8 @@ public sealed partial class Mod
             var mine=MyWorker;
             if(mine is not null){
                 if(ImGui.Button(mine.DisplayName+"###myCrew"))Torpedia.CursorManager.Instance.SelectedHuman=mine;
+            }else if(guest.Choices.Length>0 || guest.CanCreate){
+                if(ImGui.Button("Choose crew"))watching=false;
             }else ImGui.Text("Spectating");
             ImGui.SameLine();
             ImGui.Text(guest.PingMs is int ms ? $"{ms} ms" : "...");
@@ -75,10 +153,11 @@ public sealed partial class Mod
                 if(Torpedia.CameraController.IsLockedToVessel)Torpedia.CameraController.ReleaseLock();
                 else Torpedia.CameraController.FlyToVesselAndLock();
             }
+            if(mine is not null && ImGui.Button("Stow All"))StowAllIntent();
             if(HelmStatus!="")ImGui.Text(HelmStatus);
             if(Torpedia.GameManager.PlayerSubmarine is {} ship)
                 ImGui.Text($"Throttle {ship.Throttle:F1}   {ship.HorizontalSpeed:F2} m/s");
-            if(Dock is {HasDockWinches:true} p)
+            if(Dock is {} p && DockVisible(p))
                 ImGui.Text(p.BothClampsAttached?"Dock attached":p.PortClampsLocked?"Dock lowering":"Dock released");
             if(Torpedia.CursorManager.Instance.SelectedHuman is {IsWorker:true} worker){
                 if(worker.State==Torpedia.AgentState.Sleep)ImGui.Text($"Sleeping   {worker.RestRatio:P0} rest");
@@ -120,7 +199,7 @@ public sealed partial class Mod
                 if(starting.IsCompletedSuccessfully)
                 {
                     var host=starting.Result;
-                    link=Link.Start(host.Config,host.Gateway,log);
+                    link=Link.Start(host.Config,host.Gateway,log,persistent:streamHost);
                 }
                 else
                 {
@@ -153,7 +232,7 @@ public sealed partial class Mod
                         if(ImGui.Button("Copy LAN Code")) Copy(link.LanCode);
                         if(link.InternetCode=="" && ImGui.CollapsingHeader("Manual forwarding"))
                         {
-                            ImGui.Text("Forward TCP 47381 to the address above.");
+                            ImGui.Text(link.Persistent?"Forward TCP and UDP 47381 to the address above.":"Forward TCP 47381 to the address above.");
                             external??=new ImInputString(24,"");
                             ImGui.InputText("Public IPv4",external);
                             if(ImGui.Button("Copy Manual Code"))
@@ -164,13 +243,17 @@ public sealed partial class Mod
                             }
                         }
                         if(message!="") ImGui.Text(message);
-                        ImGui.Text("Share privately. Load matching test saves.");
+                    ImGui.Text(link.Persistent?"Load your world. Invited guests receive a copy.":"Share privately. Load matching test saves.");
+                    if(link.Persistent)ImGui.Text("UDP 47381 needs manual forwarding for Internet movement.");
                     }
                 }
+                else if(joinWindow.Waiting)ImGui.Text("Focus this window to load the server world.");
                 else ImGui.Text(link.Connected?"Connected. Wait for server world or load the host's save.":"Connecting directly...");
                 if(ImGui.Button("Leave Room")) Stop("Left room.");
                 return;
             }
+            ImGui.Checkbox("Stream host world (experimental)",ref streamHost);
+            if(streamHost)ImGui.Text("Guests download your save. Keep the invite private.");
             ImGui.Checkbox("Temporary UPnP mapping (TCP 47381)",ref autoMap);
             if(ImGui.Button("Host Game"))
             {
@@ -199,7 +282,7 @@ public sealed partial class Mod
             }
             if(message!="") ImGui.Text(message);
             ImGui.Separator();
-            ImGui.Text("Watchmates 0.24.0 by celticarms | MIT");
+            ImGui.Text($"Watchmates {typeof(Mod).Assembly.GetName().Version!.ToString(3)} by celticarms | MIT");
             ImGui.Text("BRUTAL game development framework is");
             ImGui.Text("Copyright (c) 2024 Ahwoo Limited.");
         }

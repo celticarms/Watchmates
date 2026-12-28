@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>0.24.0</Version>
+    <Version>0.31.0</Version>
     <Authors>celticarms</Authors>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -12,7 +12,7 @@
     <DefaultItemExcludes>$(DefaultItemExcludes);relay/**;connector/**;.tools/**;tests/**;refs/**;mod/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="WorldSync.cs;Simulation.cs;Direct.cs;Gateway.cs;Helm.cs;Movement.cs;Link.cs;Menu.cs;Mod.cs;WindowFocus.cs;Orders.cs;Dedicated.cs" />
+    <Compile Include="WorldSync.cs;Simulation.cs;Direct.cs;Gateway.cs;Helm.cs;Movement.cs;Link.cs;Menu.cs;Mod.cs;WindowFocus.cs;JoinWindow.cs;Orders.cs;Dedicated.cs" />
     <Reference Include="refs/*.dll" Private="false" />
   </ItemGroup>
   <Target Name="Package" AfterTargets="Build">

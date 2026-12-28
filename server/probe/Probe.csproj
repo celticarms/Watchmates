@@ -4,5 +4,8 @@
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
-  <ItemGroup><Reference Include="../../refs/0Harmony.dll" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../SupportedGame.cs" />
+    <Reference Include="../../refs/0Harmony.dll" />
+  </ItemGroup>
 </Project>

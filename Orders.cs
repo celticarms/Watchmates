@@ -10,7 +10,9 @@ public sealed partial class Mod
     static readonly MethodInfo move = AccessTools.Method(typeof(Human),"OrderMove",
         [typeof(GridBase),typeof(Grid2),typeof(bool)]);
     [ThreadStatic] static bool replay;
-    static Blueprint? last;
+    // Both Build overloads can return the same blueprint. Remember the object
+    // without keeping it alive after the game has discarded it.
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Blueprint,object> submittedBuilds=new();
     static void HookOrders()
     {
         var harmony = new Harmony("watchmates.orders");
@@ -129,8 +131,8 @@ public sealed partial class Mod
     }
     static void Placed(GridBase __0,LocalGridCoord __1,StructureDef __2,float __3,float2 __4,Blueprint? __result)
     {
-        if (!Local(__0) || __result is null || ReferenceEquals(last,__result)) return;
-        last = __result;
+        // Streaming guests submit in BuildIntent. Replicating a server blueprint is not a new order.
+        if (link?.Streaming==true || !Local(__0) || __result is null || !submittedBuilds.TryAdd(__result,new object())) return;
         Grid2 cell = __1;
         int flip = (__4.X<0 ? 1 : 0) | (__4.Y<0 ? 2 : 0);
         link!.Submit(new("build",0,cell.x,cell.y,flip,__2.Id,__3));
@@ -144,12 +146,90 @@ public sealed partial class Mod
         }
         return false;
     }
+    static bool ApplyArea(Order o){
+        if(o.Mode is <0 or >255 || !Enum.IsDefined((AreaOrderKind)o.Mode) ||
+           o.X is < -1000000 or >1000000 || o.Y is < -1000000 or >1000000 ||
+           o.Target is < -1000000 or >1000000 || o.Source is < -1000000 or >1000000 ||
+           (Math.Abs(o.Target-o.X)+1)*(Math.Abs(o.Source-o.Y)+1)>4096)return false;
+        var kind=(AreaOrderKind)o.Mode;
+        if(kind==AreaOrderKind.Demolish && o.X==o.Target && o.Y==o.Source)return false;
+        var own=GameManager.PlayerSubmarine;
+        IGridSpace? space=o.Space switch{
+            0=>own,-1=>World.Instance,
+            >0=>GridBaseHandler.AllGridBases.Find(g=>g.PeekReferenceId==o.Space),
+            _=>null
+        };
+        if(space is null || (bool)AccessTools.Method(typeof(AreaOrder),"OnPlayerGrid").Invoke(null,[kind])! &&
+            !ReferenceEquals(space,own))return false;
+        var drag=new GridDrag();
+        drag.Begin(space,new Grid2(o.X,o.Y));
+        drag.Extend(new Grid2((int)o.Target,(int)o.Source));
+        if(space is GridBase grid && (grid.IsOutOfBounds(drag.Start) || grid.IsOutOfBounds(drag.End)))return false;
+        AccessTools.Method(typeof(AreaOrder),"Order").Invoke(null,[kind,drag]);
+        log($"Area {kind} processed from {o.X},{o.Y} to {o.Target},{o.Source}");
+        return true;
+    }
     static bool Apply(Order o,List<Human> crew)
     {
         var sub = GameManager.PlayerSubmarine;
         replay = true;
         try
         {
+            if(link?.Streaming==true && o.Kind is "build-result" or "trade-result" or "demolish-result" or "area-result" or "station-result"){
+                if(o.Kind=="trade-result" && o.Mode==1)TradePanel.Instance.OnButtonPressedClear();
+                MoveNotice(o.Kind switch {
+                    "area-result"=>o.Mode==1?"Selection processed":"Order refused. Check area and grid.",
+                    "station-result"=>o.Mode==1?"Station order processed":"Station unavailable",
+                    "trade-result"=>o.Mode==1?"Trade complete":"Trade refused. Check stock, storage and prices.",
+                    "build-result"=>o.Mode==1?"Blueprint accepted":"Build refused. Check placement and materials.",
+                    _=>o.Mode==1?"Demolition accepted":"Demolition refused"
+                });
+                return false;
+            }
+            if(link?.Persistent==true && o.Kind=="area")return ApplyArea(o);
+            if(link?.Persistent==true && o.Kind=="station"){
+                var worker=crew.Find(h=>h.ReferenceId==o.Person && h.IsAlive);
+                log($"Return to station requested for {o.Person}");
+                if(worker is null || sub is null || worker.IsTooTiredToWake)return false;
+                if(worker.AssignedStation is {} device && ReferenceEquals(device.Parent,sub) && !device.IsUnderWaterForUse){
+                    AccessTools.Method(typeof(ShipEditor),"SendToStation").Invoke(null,[worker,device]);
+                    return true;
+                }
+                if(sub.IsAboard(worker) || !sub.HasStowPoint)return false;
+                move.Invoke(worker,[sub,(Grid2)sub.StowPoints[0].LocalGridCoord,false]);
+                return worker.IsOnMoveOrder;
+            }
+            if(link?.Persistent==true && o.Kind=="stow-all"){
+                var loose=Cargo(sub).Values.Where(i=>i.StoredParent is null && ReferenceEquals(i.Parent,sub)).ToArray();
+                foreach(var item in loose)item.TryStow();
+                log($"Stow All requested for {loose.Length} loose stacks");
+                return false;
+            }
+            if(link?.Persistent==true && o.Kind=="trade")return TradeOnHost(o.Trade,sub);
+            if(link?.Persistent==true && o.Kind=="demolish"){
+                if(Objects().FirstOrDefault(t=>t.ReferenceId==o.Target) is not Structure structureToRemove ||
+                    structureToRemove.DefId!=o.Def || !ReferenceEquals(structureToRemove.Parent,sub))return false;
+                var removed=demolish.Invoke(null,[structureToRemove]) is true;
+                log($"Demolish {o.Target} accepted {removed}");
+                nextStock=0;
+                return removed;
+            }
+            if(o.Kind=="hire-result" && link?.Streaming==true){
+                MoveNotice(o.Mode==1?"Crew hired. Updating roster.":"Hire refused. Check offer and funds.");
+                return false;
+            }
+            if(o.Kind=="hire" && link?.Persistent==true){
+                var candidate=Objects().OfType<Human>().FirstOrDefault(h=>h.ReferenceId==o.Target);
+                if(candidate is null || candidate.IsDead || candidate.IsWorker ||
+                   !HirePanelHelper.OffersForHire(candidate))return false;
+                var offer=HirePanelHelper.HireOffer(candidate);
+                if(offer.Price!=o.Mode || offer.PortId!=o.Source || offer.VesselId!=o.Person ||
+                   offer.Price<0 || GameManager.Instance.Currency<offer.Price ||
+                   !HirePanelHelper.OfferStands(offer))return false;
+                var result=HirePanelHelper.Hire(offer);
+                log($"Hire {o.Target} price {offer.Price} result {result.Refusal} funds {GameManager.Instance.Currency}");
+                return result.Done;
+            }
             if(o.Kind=="harvest-result" && link?.Streaming==true){
                 MoveNotice(o.Mode==1?"Harvest accepted":"Harvest refused. Check tools and availability.");
                 return false;
@@ -227,7 +307,7 @@ public sealed partial class Mod
                 // ResolveClick already chose a standable cell or a ladder. Let
                 // Torpedia validate tether, path and reachability for the worker.
                 move.Invoke(person,[grid,cell,o.Mode==1]);
-                if(link?.Persistent==true)log($"Move received for {o.Person} grid {o.Target} cell {o.X},{o.Y} task {person.Task?.GetType().Name}");
+                if(link?.Persistent==true)log($"Move received for {o.Person} grid {o.Target} cell {o.X},{o.Y} resolved {cell.x},{cell.y} task {person.Task?.GetType().Name}");
                 if(link?.Persistent==true)return person.IsOnMoveOrder || person.Task?.GetType().Name=="MoveToTask";
                 return true;
             }
@@ -240,7 +320,9 @@ public sealed partial class Mod
             {
                 var scale = new float2((o.Mode&1)==0?1:-1,(o.Mode&2)==0?1:-1);
                 var built=ThingCreator.Build(sub,cell,structure,o.Angle,scale);
-                return link?.Persistent!=true && built is not null;
+                if(link?.Persistent==true)log($"Build {structure.Id} at {cell.x},{cell.y} accepted {built is not null}");
+                nextStock=0;
+                return built is not null;
             }
             return false;
         }

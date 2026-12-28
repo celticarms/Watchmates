@@ -15,10 +15,55 @@ public sealed partial class Mod : ITorpediaMod
                 joinedFile.Delete();
                 joinedFile.Directory?.Delete(false);
             }
-        }catch(IOException){}catch(UnauthorizedAccessException){}
+        }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){
+            log($"Temporary world cleanup skipped ({ex.GetType().Name}).");
+        }
         joinedFile=null;
     }
     static object? oldWorld;
+    // Unlike the headless host, an interactive host keeps its own save slot.
+    // Only export a temporary checkpoint when an authenticated guest requests it.
+    static Func<bool>? exportFinished;
+    static FileInfo? exportFile;
+    static long exportStarted;
+    static readonly List<TaskCompletionSource<byte[]>> joiningGuests=new();
+    static void CloseExport()
+    {
+        foreach(var guest in joiningGuests)guest.TrySetCanceled();
+        joiningGuests.Clear();
+        exportFinished=null;
+        if(exportFile is not {} file)return;
+        exportFile=null;
+        try{file.Delete();file.Directory?.Delete(false);}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){
+            log($"Host checkpoint cleanup skipped ({e.GetType().Name}).");
+        }
+    }
+    static void ExportForGuests(Link host)
+    {
+        if(exportFinished==null){
+            if(host.requests.IsEmpty || GameSave.InFlight)return;
+            while(host.requests.TryDequeue(out var nextGuest))joiningGuests.Add(nextGuest);
+            exportFile=new FileInfo(Path.Combine(Directory.CreateTempSubdirectory("WM-host-").FullName,"world.save"));
+            var previous=GameSave.LastWritten;
+            exportFinished=()=>GameSave.LastWritten!=previous;
+            exportStarted=Environment.TickCount64;
+            Torpedia.EulerianWaterSim.MoleManager.HoldThreads();
+            try{
+                new CompressedGameSave(exportFile).Save();
+                GameSave.CompleteInFlight();
+            }finally{Torpedia.EulerianWaterSim.MoleManager.ReleaseThreads();}
+        }
+        if(Environment.TickCount64-exportStarted>30000)throw new TimeoutException("Host checkpoint timed out.");
+        if(GameSave.InFlight)return;
+        exportFile?.Refresh();
+        if(!exportFinished() || exportFile is null || exportFile.Length is <=0 or >33554432)
+            throw new IOException("Host checkpoint unavailable.");
+        var bytes=File.ReadAllBytes(exportFile.FullName);
+        foreach(var guest in joiningGuests)guest.TrySetResult(bytes);
+        CloseExport();
+    }
+    static JoinWindow joinWindow=new();
     static long next;
     static Action<string> log = _ => {};
 
@@ -26,7 +71,7 @@ public sealed partial class Mod : ITorpediaMod
     {
         log = message => context.Log(message);
         AppDomain.CurrentDomain.ProcessExit+=(_,_)=>ClearDownloadedWorld();
-        if(WindowFocus.Enabled) Torpedia.App.DisplayModeController.ForcedMode=DisplayMode.Windowed;
+        WindowFocus.Configure(log);
         InstallHooks();
         StartDedicated();
     }
@@ -69,11 +114,32 @@ public sealed partial class Mod : ITorpediaMod
     }
 
     static readonly WorkType[] jobs = Enum.GetValues<WorkType>();
+    static long sailorRoll;
+    static SailorDraft RollSailor()
+    {
+        var persona=Persona.CreateNewPersona();
+        var preview=new SailorPreview(++sailorRoll,persona.Name,
+            persona.TraitsView.ToArray().Select(t=>t.Name).ToArray(),
+            Enum.GetValues<Skill>().Select(s=>persona.SkillLevel(s)).ToArray());
+        return new(preview,name=>{
+            var ship=GameManager.PlayerSubmarine;
+            if(ship is null || Objects().OfType<Human>().Count(h=>h.IsWorker && !h.IsDead)>=Link.MaxPlayers)return null;
+            persona.UpdateName(name.Length==0?preview.Name:name);
+            var sailor=ThingCreator.CreateStartingCrewMember(ship,persona);
+            if(sailor is not {IsWorker:true,IsDead:false})return null;
+            nextStock=0;
+            Grid2 cell=sailor.LocalGridCoord;
+            var saved=PersonaData.SerializePersonaData(sailor.Persona);
+            var outfit=Objects().OfType<Item>().Where(i=>ReferenceEquals(i.StoredParent,sailor)).Select(CaptureItem).ToArray();
+            return new(sailor.ReferenceId,cell.x,cell.y,System.Text.Json.JsonSerializer.Serialize(saved,missionJson),outfit);
+        });
+    }
     static void Frame()
     {
         if(link==null)return;
         try
         {
+            if(link.Streaming && link.RefreshRequired){Recover(true);return;}
             // Smooth every rendered frame. Do not hold a waiting reply until the next polling tick.
             if(!dedicated && link.Streaming && !reloading && link.Download==null &&
                GameManager.GameState is (GameState.Running or GameState.Paused) &&
@@ -84,6 +150,16 @@ public sealed partial class Mod : ITorpediaMod
             if(Environment.TickCount64<next && !(link.Streaming && link.HasIncoming))return;
             next=Environment.TickCount64+30;
             if(link.Download is byte[] bytes){
+                if(!dedicated && !reloading && vessel==null && OperatingSystem.IsWindows()){
+                    if(link.Error!=null){Stop(link.Error);return;}
+                    var window=Torpedia.App.Game.Instance.Window.Context.Window;
+                    var size=window.Size;
+                    bool waiting=joinWindow.Waiting;
+                    if(!joinWindow.Ready(Environment.TickCount64,window.IsFocused,size.X,size.Y)){
+                        if(!waiting)log("Waiting for a stable foreground window before loading.");
+                        return;
+                    }
+                }
                 link.Download=null;
                 reloading=false;
                 ClearDownloadedWorld();
@@ -113,6 +189,28 @@ public sealed partial class Mod : ITorpediaMod
             }
             if (vessel != null && !ReferenceEquals(vessel, GameManager.PlayerSubmarine))
             { Stop("Submarine changed."); return; }
+            var update=link.RosterUpdate;
+            if(update!=null){
+                applying=true;
+                try{
+                    if(update.Sailors is {} sailors){
+                        foreach(var spawn in sailors)
+                            if(!update.Crew.Any(c=>c.Id==spawn.Id) || !AddSailor(spawn)){
+                                Recover(true);
+                                return;
+                            }
+                    }
+                    foreach(var row in update.Crew){
+                        var person=Objects().OfType<Human>().FirstOrDefault(h=>h.ReferenceId==row.Id);
+                        if(person is {IsWorker:false,IsDead:false} && Dock is {} port)
+                            {
+                            person.CleanStorage();
+                            person.NonPlayableCharacter=false;
+                            port.HireCrewMember(person);
+                        }
+                    }
+                }finally{applying=false;}
+            }
             var roster = new List<Human>();
             var pool = Agents.DensePool;
             foreach (var slot in pool.ActiveSlots)
@@ -120,6 +218,10 @@ public sealed partial class Mod : ITorpediaMod
                     roster.Add(h);
             if (roster.Count == 0 && vessel == null) return;
             vessel = GameManager.PlayerSubmarine;
+            if(!dedicated && link.Persistent){
+                UpdateServerPause(link.Joining?0:1);
+                ExportForGuests(link);
+            }
             roster.Sort((a,b) => a.ReferenceId.CompareTo(b.ReferenceId));
             var shifts = Enumerable.Range(0,CrewSchedules.Count).Select(CrewSchedules.IdAt).ToArray();
             var layout = System.Text.Json.JsonSerializer.Serialize(new {
@@ -131,8 +233,9 @@ public sealed partial class Mod : ITorpediaMod
             });
             int[] Capture() => roster.SelectMany(h => jobs.Select(j => h.Persona.WorkLevel(j))
                 .Prepend(h.ScheduleId)).ToArray();
+            if(update!=null && !link.AdoptRoster(layout)){Recover(true);return;}
             SendHelm();
-            if(link.Streaming && link.LayoutChanged(layout)){Recover();return;}
+            if(link.Streaming && link.LayoutChanged(layout)){Recover(true);return;}
             long previous=link.Character;
             link.Tick(layout, Capture, (index,value) => {
                 var person = roster[index / (jobs.Length+1)];
@@ -152,14 +255,18 @@ public sealed partial class Mod : ITorpediaMod
                 if(Enum.IsDefined(speed) && GameManager.GameSpeed!=speed)
                     GameManager.GameSpeed=speed;
             }, () => Snapshot(roster), (world,age) => { applying=true; try {Follow(world,age,roster);} finally {applying=false;} },
-                roster.Select(h=>h.ReferenceId).ToArray(),()=>GameManager.PlayerSubmarine.Helm?.Operator?.ReferenceId??0);
+                roster.Select(h=>h.ReferenceId).ToArray(),()=>GameManager.PlayerSubmarine.Helm?.Operator?.ReferenceId??0,RollSailor);
+            if(!dedicated && link.Streaming && received>0)WindowFocus.Joined();
             if(!dedicated && link.Streaming && previous!=link.Character && MyWorker is {} me){
                 CursorManager.Instance.SelectedHuman=me;
                 CameraController.FlyToVesselAndLock();
                 log($"Assigned crew {me.ReferenceId} {me.DisplayName}");
             }
-            if(needsRecovery || link.RefreshRequired){Recover();return;}
-            if (dedicated) UpdateServerPause(link.Joining?0:link.Players);
+            if(needsRecovery || link.RefreshRequired){Recover(link.RefreshRequired);return;}
+            if (dedicated){
+                if(link.Persistent)ReturnOfflineCrew(roster);
+                UpdateServerPause(link.Players);
+            }
         }
         catch(Exception ex) { log(ex.ToString());Stop(ex.Message); }
     }
@@ -170,11 +277,14 @@ public sealed partial class Mod : ITorpediaMod
             Report("Stopped. " + reason);
             resumeSpeed=null;
         }
+        if(!dedicated && link?.Persistent==true)UpdateServerPause(1);
+        CloseExport();
         ClearDownloadedWorld();
-        oldWorld=null; lastRecovery=0; reloading=false; ResetWorld();
+        joinWindow=new();
+        selectedCrew=0; watching=false; customName=null; creating=false; oldWorld=null; lastRecovery=0; reloading=false; ResetWorld();
         link?.Close();
         remoteDirection=localDirection=sent=0;
-        expires=0; delta=0; last=null;
+        expires=0; delta=0; submittedBuilds.Clear(); rosterRefreshes.Clear();
         input?.Clear(); external?.Clear();
         link = null;
         vessel = null;

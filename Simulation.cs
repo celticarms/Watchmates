@@ -77,6 +77,33 @@ public sealed partial class Mod
         t.ReferenceId=id;
         Thing.ClaimReferenceId(id);
     }
+    static bool AddSailor(SailorSpawn spawn)
+    {
+        var ship=GameManager.PlayerSubmarine!;
+        Grid2 cell=new(spawn.X,spawn.Y);
+        if(ship.IsOutOfBounds(cell) || spawn.Id<=0 || spawn.Persona.Length>65536 || spawn.Outfit.Length>32)return false;
+        var ids=spawn.Outfit.Select(i=>i.Id).Append(spawn.Id).ToHashSet();
+        if(ids.Count!=spawn.Outfit.Length+1 || spawn.Outfit.Any(i=>i.Id<=0 || i.Container!=spawn.Id) ||
+           Objects().Any(t=>ids.Contains(t.ReferenceId)))return false;
+        var data=JsonSerializer.Deserialize<PersonaData>(spawn.Persona,missionJson);
+        if(data is null || !data.IsValid())return false;
+        var sailor=ThingCreator.CreateCrew(ship,cell,data.LoadPersona(),[]);
+        if(sailor is not {IsWorker:true,IsDead:false})return false;
+        // CreateCrew dresses the client replica. Give those items the server IDs
+        // before inventory reconciliation so it cannot create a second outfit.
+        var gear=Objects().OfType<Item>().Where(i=>ReferenceEquals(i.StoredParent,sailor)).ToList();
+        if(gear.Count!=spawn.Outfit.Length)return false;
+        Assign(sailor,spawn.Id);
+        foreach(var item in spawn.Outfit){
+            var replica=gear.Find(i=>i.DefId==item.Def);
+            if(replica is null)return false;
+            gear.Remove(replica);
+            Assign(replica,item.Id);
+        }
+        log($"Added sailor {spawn.Id} in place with {spawn.Outfit.Length} items.");
+        return true;
+    }
+
     static void ApplySimulation(Simulation sim,WorldState world,Submarine ship)
     {
         var index=Objects().ToDictionary(t=>t.ReferenceId);
@@ -316,6 +343,12 @@ public sealed partial class Mod
             Before(typeof(ManufacturingDevice),name,nameof(CraftIntent));
         Before(typeof(Blueprint),"BlueprintComplete",nameof(AllowStep));
         Before(typeof(Blueprint),"DoWork",nameof(AllowStep));
+        Before(typeof(ShipEditor),"OnPressedButtonStowAll",nameof(StowAllIntent));
+        Before(typeof(TradePanel),"ExecuteTrade",nameof(TradeIntent));
+        Before(typeof(AreaOrder),"Order",nameof(AreaIntent));
+        Before(typeof(ShipEditor),"OnPressedButtonReturnToStations",nameof(StationIntent));
+        Before(typeof(AreaOrder),"Demolish",nameof(DemolishIntent));
+        Before(typeof(HirePanelHelper),"Hire",nameof(HireIntent));
         Before(typeof(MissionBoard),"Accept",nameof(AcceptIntent));
         Before(typeof(MissionBoard),"Abandon",nameof(AbandonIntent));
         Before(typeof(MissionBoard),"HandIn",nameof(HandIntent));
@@ -327,6 +360,101 @@ public sealed partial class Mod
             h.Patch(m,prefix:new HarmonyMethod(typeof(Mod),m.GetParameters().Length==5?nameof(BuildIntent):nameof(TransformIntent)));
     }
     static bool AllowStep()=>!Replica;
+    static Market? CurrentMarket()=>Dock is {} port ?
+        new(port.PeekReferenceId,port.PortModel.TraderItems.Select(i=>new TradeLine(i.Item.Id,i.Amount)).ToArray()):null;
+    static void SyncMarket(Market shop){
+        if(Dock is not {} port || port.PeekReferenceId!=shop.Port)return;
+        var stock=port.PortModel.TraderItems;
+        if(stock.Count==shop.Lines.Length && stock.Select((v,i)=>v.Item.Id==shop.Lines[i].Item && v.Amount==shop.Lines[i].Count).All(v=>v))return;
+        var next=new List<TraderItemData>();
+        foreach(var line in shop.Lines){
+            if(!Torpedia.App.GameBoot.Defs.TryFind<ThingDef>(line.Item,out var d) || d is not ItemDef item)return;
+            next.Add(new TraderItemData(item,line.Count));
+        }
+        stock.Clear();stock.AddRange(next);
+    }
+    static bool AreaIntent(AreaOrderKind __0,ref GridDrag __1){
+        // Single-click demolition uses the client's cursor to select a specific structure.
+        if(!Replica || __0==AreaOrderKind.Demolish && !__1.IsArea)return true;
+        if(MyWorker is null || !__1.Active)return false;
+        long space=ReferenceEquals(__1.Space,vessel)?0:ReferenceEquals(__1.Space,World.Instance)?-1:
+            __1.Space is GridBase g && g.PeekReferenceId>0?g.PeekReferenceId:-2;
+        if(space==-2){MoveNotice("Unknown order location");return false;}
+        var start=__1.IsArea?__1.Start:__1.End;
+        link!.Submit(new("area",X:start.X,Y:start.Y,Mode:(int)__0,Target:__1.End.X,Source:__1.End.Y,Space:space));
+        MoveNotice($"{__0} sent");
+        return false;
+    }
+    static bool StationIntent(){
+        if(!Replica)return true;
+        if(MyWorker is {} me){
+            link!.Submit(new("station",me.ReferenceId));
+            MoveNotice("Return to station sent");
+        }
+        return false;
+    }
+    static bool StowAllIntent(){
+        if(!Replica)return true;
+        if(MyWorker is null){MoveNotice("Only assigned players can request cleanup");return false;}
+        link!.Submit(new("stow-all"));
+        MoveNotice("Stow All sent");
+        return false;
+    }
+    static bool TradeIntent(ref TradeResult __result){
+        if(!Replica)return true;
+        __result=default;
+        if(MyWorker is null || Dock is not {} port){MoveNotice("Trade unavailable");return false;}
+        var q=TradePanel.Quote();
+        var lines=TradePanel.ItemsToTrade.Where(x=>x.Value!=0).Select(x=>new TradeLine(x.Key.Id,x.Value)).ToArray();
+        if(!q.CanTrade || lines.Length is 0 or >128){MoveNotice("Check trade quantities, funds and storage");return false;}
+        link!.Submit(new("trade",Trade:new(port.PeekReferenceId,GameManager.PlayerSubmarine.PeekReferenceId,q.Buying,q.Selling,lines)));
+        MoveNotice("Trade submitted");
+        return false;
+    }
+    static bool TradeOnHost(Deal? deal,Submarine ship){
+        if(deal?.Lines is not {Length:>0 and <=128} lines || Dock is not {} port ||
+           port.PeekReferenceId!=deal.Port || ship.PeekReferenceId!=deal.Ship)return false;
+        var seen=new HashSet<string>();
+        if(lines.Any(l=>l?.Item is not {Length:>0 and <=128} || l.Count is 0 or >9999 or < -9999 || !seen.Add(l.Item)))return false;
+        var restore=TradePanel.ItemsToTrade.ToArray();
+        try{
+            TradePanel.OpenDraft();
+            TradePanel.Instance.OnButtonPressedClear();
+            TradePanel.CollectPlayersTradeItems(true);
+            foreach(var line in lines){
+                if(!Torpedia.App.GameBoot.Defs.TryFind<ThingDef>(line.Item,out var d) || d is not ItemDef item ||
+                    !TradePanel.SetQuantity(item.Hash,line.Count).Done || TradePanel.DraftQuantity(item)!=line.Count)return false;
+            }
+            var q=TradePanel.Quote();
+            if(!q.CanTrade || q.Buying!=deal.Buying || q.Selling!=deal.Selling || q.Lines!=lines.Length)return false;
+            var result=TradePanel.ExecuteTrade();
+            log($"Trade buy {q.Buying} sell {q.Selling} accepted {result.Done} funds {GameManager.Instance.Currency}");
+            nextStock=0;
+            return result.Done;
+        }finally{
+            TradePanel.Instance.OnButtonPressedClear();
+            if(!dedicated)foreach(var pair in restore)TradePanel.SetQuantity(pair.Key.Hash,pair.Value);
+        }
+    }
+    static readonly System.Reflection.MethodInfo demolish=AccessTools.Method(typeof(AreaOrder),"Demolish");
+    static bool DemolishIntent(Structure __0,ref bool __result){
+        if(!Replica)return true;
+        __result=false;
+        if(__0 is not null && ReferenceEquals(__0.Parent,vessel) && MyWorker is not null){
+            link!.Submit(new("demolish",Target:__0.ReferenceId,Def:__0.DefId));
+            MoveNotice("Demolition submitted");
+        }
+        return false;
+    }
+    static bool HireIntent(ref CrewOffer __0,ref PortActionResult __result)
+    {
+        if(!Replica)return true;
+        if(MyWorker is null){MoveNotice("Only assigned players can hire");return false;}
+        link!.Submit(new("hire",__0.VesselId,Mode:__0.Price,Target:__0.HumanId,Source:__0.PortId));
+        MoveNotice("Hire requested");
+        __result=default;
+        return false;
+    }
     static bool AcceptIntent()=>Intent(new("accept"));
     static bool MissionIntent(string kind,int slot,int choice=0)=>!Replica ||
         (slot>=0 && slot<MissionLog.Count && Intent(new(kind,MissionLog.At(slot).Id,Mode:choice)));

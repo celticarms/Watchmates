@@ -47,6 +47,7 @@ foreach ($dir in $client,$win,$linux) {
     Copy-PackageFiles "$dir/Licenses" @('BRUTAL-LICENSE.txt','Harmony-LICENSE.txt','TorpediaML-LICENSE.txt','Box2D-LICENSE.txt') Licenses
 }
 Copy-PackageFiles $client @('mod.toml','Configure.ps1','relay.txt') mod
+Copy-PackageFiles $client 'Start-WindowedClient.ps1'
 Copy-PackageFiles "$client/Code" 'Watchmates.dll' $inputs
 $source = ([xml](Get-Content Watchmates.csproj -Raw)).SelectSingleNode('//Compile').Include.Split(';')
 Copy-PackageFiles "$client/Source" ($source + 'Watchmates.csproj' + 'BUILD.md')

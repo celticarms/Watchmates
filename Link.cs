@@ -29,11 +29,16 @@ record Settings(bool Host, IPAddress Address, string Identity, string Key, int P
         return cert;
     }
 }
-record Order(string Kind,long Person=0,int X=0,int Y=0,int Mode=0,string? Def=null,float Angle=0,long Target=0,long Source=0);
+record TradeLine(string Item,int Count);
+record Deal(long Port,long Ship,long Buying,long Selling,TradeLine[] Lines);
+record Market(long Port,TradeLine[] Lines);
+record Order(string Kind,long Person=0,int X=0,int Y=0,int Mode=0,string? Def=null,float Angle=0,long Target=0,long Source=0,Deal? Trade=null,long Space=0);
 record WorkerState(long Id,float X,float Y,float Health,float Food,float Rest=0,
     long Grid=0,bool Wet=false,bool Submerged=false,float Air=0,long Bed=0,long[]? ActiveGear=null);
 record StockState(long Id,string Def,int Count,long Container,float X=0,float Y=0,float? TankUsed=null,bool InHand=false);
 record Flood(long Id,byte[] Data);
+record FireCell(long Grid,int X,int Y,byte Fire,byte Fuel);
+record HarvestWork(long Id,float Done);
 record Impact(long Id,float Damage);
 record Actor(long Id,float X,float Y,float Health,bool Alive,string Task,bool Right,int? State=null);
 record Part(long Id,string Def,int X,int Y,float Angle,float Sx,float Sy);
@@ -44,31 +49,40 @@ record Simulation(Part[] Parts,string Missions,ItemPose[]? Poses=null,BenchState
     float? CargoOriginX=null,float? CargoOriginY=null);
 // Keep the largest field at a stable offset as IDs, damage and revision change.
 record Authority(long Revision,long[] Loose,string Objects,Impact[] Damage,
-    [property:System.Text.Json.Serialization.JsonPropertyOrder(-1)] Flood[] Water,Simulation? Sim=null,long[]? Deposits=null);
+    [property:System.Text.Json.Serialization.JsonPropertyOrder(-1)] Flood[] Water,Simulation? Sim=null,long[]? Deposits=null,FireCell[]? Fires=null,HarvestWork[]? Work=null);
 record BuildState(long Id,string Def,int X,int Y,float Work,float Angle=0,float Sx=1,float Sy=1);
 record DockCable(int State,float Head,int X,int Y,float EndX,float EndY,float Length,float Max,
     float Target,bool HasTarget,bool AtTarget);
 record WorldState(long Sequence,double Time,float X,float Y,float Vx,float Vy,float Spin,
     float Throttle,float Ballast,float Target,bool? Locked,WorkerState[] Crew,
     StockState[]? Stock=null, BuildState[]? Builds=null,Authority? State=null,Actor[]? Actors=null,
-    long OperatorId=0,bool InPosition=false,bool HelmAssigned=false,DockCable? Left=null,DockCable? Right=null);
-record Packet(string Layout,int[] Before,int[] Now,Order[] Orders,int? ServerSpeed=null,WorldState? World=null,long Probe=0,long Character=0);
+    long OperatorId=0,bool InPosition=false,bool HelmAssigned=false,DockCable? Left=null,DockCable? Right=null,int? Balance=null,Market? Shop=null,SailorSpawn[]? Sailors=null);
+record SailorPreview(long Roll,string Name,string[] Traits,int[] Skills);
+record SailorSpawn(long Id,int X,int Y,string Persona,StockState[] Outfit);
+record SailorDraft(SailorPreview Preview,Func<string,SailorSpawn?> Create);
+record Packet(string Layout,int[] Before,int[] Now,Order[] Orders,int? ServerSpeed=null,WorldState? World=null,long Character=0,long[]? Choices=null,bool CanCreate=false,SailorPreview? Preview=null,string? CreationError=null);
 partial class Link(Settings cfg, Action<string> log)
 {
     internal bool Persistent;
     readonly CrewRegistry registry=new(cfg.Host?cfg.Registry:null);
+    internal SailorPreview? Preview {get;private set;}
+    internal bool CanCreate {get;private set;}
+    internal string? CreationError {get;private set;}
+    internal long[] Choices {get;private set;}=[];
     internal long Character { get; private set; }
     long lastPingAt;
     int ping;
     internal long PingStamp=>Volatile.Read(ref lastPingAt);
     internal int? PingMs => PingStamp!=0 && Environment.TickCount64-PingStamp<3000 ? Volatile.Read(ref ping) : null;
-    internal bool RefreshRequired;
+    internal volatile bool RefreshRequired;
     internal volatile byte[]? Download;
     internal volatile bool Streaming;
     internal bool HasIncoming=>!pending.IsEmpty;
     internal Link Reconnect() { Close(); return Start(cfg,null,log); }
     internal readonly ConcurrentQueue<TaskCompletionSource<byte[]>> requests=new();
     int joining;
+    internal bool OfflineOwner(long worker)=>worker>0 && !registry.Free(worker) &&
+        !members.Any(p=>p.Joined && !p.Closed && p.Worker==worker);
     internal bool Joining=>Volatile.Read(ref joining)>0;
     const int MaxSave=32*1024*1024;
     async Task Bootstrap(Stream stream,CancellationToken ct)
@@ -112,6 +126,10 @@ partial class Link(Settings cfg, Action<string> log)
         public readonly Channel<Packet> Outbox=Channel.CreateBounded<Packet>(1);
         public long NextHeartbeat;
         public long Worker;
+        public SailorDraft? Draft;
+        public readonly List<SailorSpawn> PendingSailors=[];
+        public long NextRoll;
+        public string? CreationError;
         public string Player="";
         public Route? Motion;
         public int? LastSpeed;
@@ -119,6 +137,7 @@ partial class Link(Settings cfg, Action<string> log)
         public long Probe;
         public int[]? LastInput;
         public bool Refresh;
+        public readonly HashSet<string> PreviousLayouts=new();
         public readonly Queue<Order> Orders = new();
         public long SentRevision;
         public int[]? Offered;
@@ -148,7 +167,10 @@ partial class Link(Settings cfg, Action<string> log)
         while(notices.TryDequeue(out var note)) log(note);
     }
 
-    public void Submit(Order order) => Broadcast(order,null);
+    public void Submit(Order order) {
+        // An authoritative graphical host already applied its local action.
+        if(!Persistent)Broadcast(order,null);
+    }
     void Broadcast(Order order,Peer? source)
     {
         foreach (var p in members)
@@ -159,9 +181,21 @@ partial class Link(Settings cfg, Action<string> log)
             }
     }
     long publishAt;
+    long localHostWorker;
+    long[]? lastWorkers;
+    readonly HashSet<long> additions=new();
+    internal WorldState? RosterUpdate=>Streaming && layout!=null && pending.TryPeek(out var call) &&
+        call.Packet.Layout!=layout ? call.Packet.World : null;
+    internal bool AdoptRoster(string current){
+        if(!Streaming || !pending.TryPeek(out var call) || call.Packet.Layout!=current)return false;
+        layout=current;
+        foreach(var member in members)member.LastInput=null;
+        baseline=call.Packet.Now;
+        return true;
+    }
     public void Tick(string current, Func<int[]> capture, Action<int,int> write, Func<Order,bool> apply, int? speed=null, Action<int>? followSpeed=null,
         Func<WorldState>? snapshot=null, Action<WorldState,double>? reconcile=null,
-        long[]? workers=null,Func<long>? helmsman=null)
+        long[]? workers=null,Func<long>? helmsman=null,Func<SailorDraft>? rollSailor=null)
     {
         while (notices.TryDequeue(out var text)) log(text);
         if (failure != null) throw new IOException(failure);
@@ -177,32 +211,51 @@ partial class Link(Settings cfg, Action<string> log)
         }
         if(layout!=current){
             if(!Persistent)throw new InvalidOperationException("Crew or schedule list changed.");
+            bool incremental=workers!=null && lastWorkers!=null && additions.Count>0 &&
+                workers.Length==lastWorkers.Length+additions.Count && lastWorkers.Concat(additions).Order().SequenceEqual(workers);
+            string prior=layout;
             layout=current;
             baseline=capture();
             foreach(var member in members){
-                member.Offered=null;member.Orders.Clear();
-                if(Persistent)member.Refresh=true;
+                member.Offered=null;
+                if(incremental){member.PreviousLayouts.Add(prior);member.LastReliable=0;}
+                else {member.Orders.Clear();member.Refresh=true;}
             }
         }
+        lastWorkers=workers;
+        additions.Clear();
+        bool createdSailor=false;
         members.RemoveAll(p=>p.Closed);
         // A disconnected player's seat stays reserved. A duplicate connection
         // can watch, but only one live peer can issue orders for a worker.
-        void Assign(Peer p){
+        bool CanCreateFor(Peer p)=>Persistent && rollSailor!=null && workers is {Length:<MaxPlayers} &&
+            p.Player!="" && p.Worker==0 && !p.Refresh && !registry.HasOwner(p.Player);
+        void Assign(Peer p,long choice=0){
             if(!Persistent || workers==null || p.Refresh || p.Worker!=0)return;
             if(p.Player=="" || members.Any(other=>other.Worker!=0 && other.Player==p.Player))return;
-            var assigned=registry.Resolve(p.Player,workers);
+            // A graphical host is also playing. Keep its original crew seat
+            // reserved even when a newly hired NPC has a lower object ID.
+            if(!cfg.Dedicated && localHostWorker==0)localHostWorker=workers.FirstOrDefault();
+            var assigned=registry.Resolve(p.Player,localHostWorker==0?workers:
+                workers.Where(id=>id!=localHostWorker).ToArray(),choice);
             if(assigned==0 || members.Any(other=>other.Worker==assigned))return;
             p.Worker=assigned;
+            p.Draft=null;
             if(p.Worker!=0)log($"Assigned crew {p.Worker} to seat {members.IndexOf(p)+1}");
         }
         foreach(var member in members)Assign(member);
-        for (int n=0;n<MaxPlayers && pending.TryDequeue(out var call);n++)
+        for (int n=0;n<MaxPlayers && RosterUpdate==null && pending.TryDequeue(out var call);n++)
         {
             var peer = call.Peer;
             if (peer.Closed) { call.Reply.TrySetCanceled(); continue; }
             var p = call.Packet;
             var local = capture();
-            if(Persistent && peer.Joined && p.Layout!=layout){
+            bool priorLayout=Persistent && p.Layout!=layout && peer.PreviousLayouts.Contains(p.Layout);
+            if(Persistent && !priorLayout && p.Layout!=layout){
+                if(!peer.Joined){
+                    peer.Outbox.Writer.TryWrite(new Packet("refresh",[],[],[]));
+                    peer.Outbox.Writer.TryComplete();
+                }
                 peer.Refresh=true;
                 call.Reply.TrySetResult(p);
                 continue;
@@ -214,12 +267,13 @@ partial class Link(Settings cfg, Action<string> log)
             }
             if ((Host && (p.World!=null || p.ServerSpeed!=null)) ||
                 (!Host && reconcile!=null && p.World==null) ||
-                p.Layout != layout || p.Now.Length != local.Length || p.Before.Length != local.Length)
+                (!priorLayout && (p.Layout != layout || p.Now.Length != local.Length || p.Before.Length != local.Length)))
             {
                 call.Reply.TrySetException(new InvalidDataException("Different crew, schedules or build."));
                 continue;
             }
             if (!Host && p.ServerSpeed is int value) followSpeed?.Invoke(value);
+            if(!priorLayout)peer.PreviousLayouts.Clear();
             bool firstContact=!peer.Joined;
             if (!peer.Joined)
             {
@@ -228,11 +282,14 @@ partial class Link(Settings cfg, Action<string> log)
                 log(Host ? $"Players connected: {Players}/{MaxPlayers}" : "Connected to host.");
             }
             Assign(peer);
-            if(Streaming)Character=p.Character;
+            if(Streaming){
+                Character=p.Character;Choices=p.Choices??[];
+                CanCreate=p.CanCreate;Preview=p.Preview;CreationError=p.CreationError;
+            }
             // A guest proposes edits against its last offer. The host resolves conflicts
             // using its own copy, ignoring any guest claim about prior values.
             var proposed=Host ? null : p.Now.ToArray();
-            for (int i=0;i<local.Length;i++)
+            for (int i=0;!priorLayout && i<local.Length;i++)
             {
                 if (Host)
                 {
@@ -252,17 +309,58 @@ partial class Link(Settings cfg, Action<string> log)
                 }
             }
             foreach (var order in p.Orders){
-                if(Host && order.Kind is "move-result" or "sleep-result" or "harvest-result")continue;
+                if(Host && order.Kind is "move-result" or "sleep-result" or "harvest-result" or "hire-result" or "build-result" or "trade-result" or "demolish-result" or "area-result" or "station-result")continue;
                 if(Persistent && workers!=null){
+                    if(order.Kind is "roll-sailor" or "create-sailor"){
+                        if(!CanCreateFor(peer))continue;
+                        peer.LastReliable=0;
+                        peer.CreationError=null;
+                        if(order.Kind=="roll-sailor"){
+                            if(Environment.TickCount64<peer.NextRoll)continue;
+                            peer.NextRoll=Environment.TickCount64+300;
+                            peer.Draft=rollSailor!();
+                            continue;
+                        }
+                        if(peer.Draft is not {} draft || draft.Preview.Roll!=order.Target){
+                            peer.CreationError="Preview changed. Review the latest roll.";
+                            continue;
+                        }
+                        string name=order.Def?.Trim()??"";
+                        if(name.Length>32 || name.Any(c=>!char.IsLetterOrDigit(c) && !" .'-".Contains(c))){
+                            peer.CreationError="Use up to 32 letters, digits, spaces, periods, hyphens or apostrophes.";
+                            continue;
+                        }
+                        if(draft.Create(name) is not {Id:>0} spawn){
+                            peer.CreationError="No crew spawn available. Check the ship or choose a sailor.";
+                            continue;
+                        }
+                        peer.Draft=null;
+                        peer.Worker=registry.Resolve(peer.Player,[spawn.Id],spawn.Id);
+                        log($"Created and reserved sailor {peer.Worker}");
+                        createdSailor=true;
+                        additions.Add(spawn.Id);
+                        foreach(var m in members)m.PendingSailors.Add(spawn);
+                        break;
+                    }
+                    if(order.Kind=="choose"){
+                        Assign(peer,order.Person);
+                        peer.LastReliable=0;
+                        continue;
+                    }
                     long id=peer.Worker;
                     if(id==0 || !workers.Contains(id))continue;
-                    if(order.Kind is "move" or "sleep" or "harvest" or "operate-helm" && order.Person!=id)continue;
+                    if(order.Kind is "move" or "sleep" or "harvest" or "operate-helm" or "station" && order.Person!=id)continue;
                     if(order.Kind is "helm" or "ballast" && helmsman?.Invoke()!=id)continue;
                     if(order.Kind=="transfer" && ((workers.Contains(order.Source) && order.Source!=id) ||
                         (workers.Contains(order.Target) && order.Target!=id)))continue;
                 }
                 bool ok=apply(order);
-                if(Persistent && order.Kind=="harvest"){
+                if(Persistent && order.Kind is "trade" or "build" or "demolish" or "area" or "station"){
+                    if(peer.Orders.Count<256)peer.Orders.Enqueue(new(order.Kind+"-result",Mode:ok?1:0));
+                }else if(Persistent && order.Kind=="hire"){
+                    if(ok)additions.Add(order.Target);
+                    if(peer.Orders.Count<256)peer.Orders.Enqueue(new("hire-result",Mode:ok?1:0));
+                }else if(Persistent && order.Kind=="harvest"){
                     if(peer.Orders.Count<256)peer.Orders.Enqueue(new("harvest-result",order.Person,Mode:ok?1:0));
                 }else if(Persistent && order.Kind=="move"){
                     if(peer.Orders.Count<256)peer.Orders.Enqueue(new("move-result",order.Person,Mode:ok?1:0));
@@ -289,6 +387,9 @@ partial class Link(Settings cfg, Action<string> log)
             call.Reply.TrySetResult(new(current,Host ? now : p.Now,proposed ?? now,events,
                 Host && (cfg.Dedicated || snapshot!=null) ? speed : null,world));
         }
+        // The current capture still describes the old crew. Publish the new
+        // layout, priorities and actors together on the next simulation tick.
+        if(createdSailor)return;
         if((Persistent || Streaming) && members.Count!=0){
             long stamp=Environment.TickCount64;
             if(Persistent && stamp<publishAt)return;
@@ -306,15 +407,21 @@ partial class Link(Settings cfg, Action<string> log)
                 var currentWorld=shared;
                 if(shared?.State is {} s && s.Revision==member.SentRevision)
                     currentWorld=shared with {State=null};
-                if(Persistent && currentWorld!=null && socket!=null &&
+                if(currentWorld!=null && member.PendingSailors.Count>0)
+                    currentWorld=currentWorld with {Sailors=member.PendingSailors.ToArray()};
+                if(Persistent && currentWorld is {Sailors:null} && socket!=null &&
                    member.Motion?.Offer(socket,currentWorld,stamp)==true &&
                    currentWorld.State==null && member.Orders.Count==0 && speed==member.LastSpeed &&
                    stamp-member.LastReliable<100 &&
                    member.Offered!=null && values.AsSpan().SequenceEqual(member.Offered))continue;
                 var orders=member.Orders.Take(32).ToArray();
                 var frame=new Packet(current, Persistent?values:baseline!, values,orders,
-                    Persistent?speed:null,currentWorld,Character:Persistent?member.Worker:0);
+                    Persistent?speed:null,currentWorld,Character:Persistent?member.Worker:0,
+                    Choices:Persistent && member.Worker==0 && workers!=null && !registry.HasOwner(member.Player)
+                        ? workers.Where(id=>id!=localHostWorker && registry.Free(id)).ToArray():null,
+                    CanCreate:CanCreateFor(member),Preview:member.Draft?.Preview,CreationError:member.CreationError);
                 if(!member.Outbox.Writer.TryWrite(frame))continue;
+                if(currentWorld?.Sailors!=null)member.PendingSailors.Clear();
                 member.LastReliable=stamp;
                 member.LastSpeed=speed;
                 foreach(var _ in orders)member.Orders.Dequeue();
@@ -387,7 +494,28 @@ partial class Link(Settings cfg, Action<string> log)
             try{await stream.WriteAsync(frame,token).ConfigureAwait(false);}
             finally{writerGate.Release();}
         }
+        // A separate 12-byte control frame keeps ping out of the command
+        // encoder and the simulation queue. Keep the last raw RTT, even if high.
+        async Task ProbeLoop(){
+            var frame=new byte[12];
+            BinaryPrimitives.WriteInt32BigEndian(frame,-1);
+            using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+            do{
+                long prior=Volatile.Read(ref peer.Probe);
+                if(prior!=0 && System.Diagnostics.Stopwatch.GetElapsedTime(prior).TotalSeconds<3)continue;
+                using var limit=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
+                limit.CancelAfter(TimeSpan.FromSeconds(25));
+                await writerGate.WaitAsync(limit.Token);
+                try{
+                    long stamp=System.Diagnostics.Stopwatch.GetTimestamp();
+                    Interlocked.Exchange(ref peer.Probe,stamp);
+                    BinaryPrimitives.WriteInt64BigEndian(frame.AsSpan(4),stamp);
+                    await stream.WriteAsync(frame,limit.Token);
+                }finally{writerGate.Release();}
+            }while(await timer.WaitForNextTickAsync(life.Token));
+        }
         async Task Receive(){
+            long nextEcho=0;
             using var decoder=new WireFrames(!Host);
             var backlog=new Queue<Task<Packet>>();
             byte[] header=new byte[4];
@@ -396,6 +524,17 @@ partial class Link(Settings cfg, Action<string> log)
                 limit.CancelAfter(TimeSpan.FromSeconds(35));
                 await stream.ReadExactlyAsync(header,limit.Token);
                 int n=BinaryPrimitives.ReadInt32BigEndian(header);
+                if(Host && n==-1){
+                    var probe=new byte[12];
+                    header.CopyTo(probe,0);
+                    await stream.ReadExactlyAsync(probe.AsMemory(4),limit.Token);
+                    long now=Environment.TickCount64;
+                    if(now>=nextEcho){
+                        nextEcho=now+100;
+                        await WriteFrame(probe,limit.Token);
+                    }
+                    continue;
+                }
                 if(!Host && n==-1){
                     var echo=new byte[8];
                     await stream.ReadExactlyAsync(echo,limit.Token);
@@ -414,18 +553,19 @@ partial class Link(Settings cfg, Action<string> log)
                 if(packet.Now==null || packet.Before==null || packet.Orders==null ||
                    packet.Orders.Length>32 || packet.Orders.Any(o=>o==null))
                     throw new InvalidDataException("Invalid streamed packet.");
-                if(Host && packet.Probe>0){
-                    var echo=new byte[12];
-                    BinaryPrimitives.WriteInt32BigEndian(echo,-1);
-                    BinaryPrimitives.WriteInt64BigEndian(echo.AsSpan(4),packet.Probe);
-                    await WriteFrame(echo,limit.Token);
+                // The host closes the old stream immediately after this marker.
+                // Deliver it before EOF can be mistaken for an unexpected loss.
+                if(!Host && Streaming && packet.Layout=="refresh"){
+                    RefreshRequired=true;
+                    return;
                 }
+
                 var consumed=new TaskCompletionSource<Packet>(TaskCreationOptions.RunContinuationsAsynchronously);
                 pending.Enqueue(new(peer,packet,consumed));
                 // Drain bursts without requiring one rendered frame per snapshot.
                 // Preserve FIFO, backpressure and all commands and authority deltas.
                 backlog.Enqueue(consumed.Task);
-                while(backlog.Count>0 && (Host || backlog.Count>=8 || backlog.Peek().IsCompleted))
+                while(backlog.Count>0 && (backlog.Count>=8 || backlog.Peek().IsCompleted))
                     await backlog.Dequeue().WaitAsync(limit.Token);
             }
         }
@@ -436,15 +576,7 @@ partial class Link(Settings cfg, Action<string> log)
             void Send(Packet message){
                 using var limit=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
                 limit.CancelAfter(TimeSpan.FromSeconds(25));
-                long probe=0;
-                if(!Host){
-                    long prior=Volatile.Read(ref peer.Probe);
-                    if(prior==0 || System.Diagnostics.Stopwatch.GetElapsedTime(prior).TotalSeconds>=3){
-                        probe=System.Diagnostics.Stopwatch.GetTimestamp();
-                        Interlocked.Exchange(ref peer.Probe,probe);
-                    }
-                }
-                WriteFrame(encoder.Encode(message with {Probe=probe}),limit.Token).GetAwaiter().GetResult();
+                WriteFrame(encoder.Encode(message),limit.Token).GetAwaiter().GetResult();
                 if(Host && encoder.Frames%100==0)
                     notices.Enqueue($"World frames {encoder.Frames} raw {encoder.RawBytes} wire {encoder.WireBytes} deltas {encoder.Deltas}");
             }
@@ -455,9 +587,10 @@ partial class Link(Settings cfg, Action<string> log)
         }
         var reader=Receive();
         var writer=Task.Factory.StartNew(Publish,life.Token,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-        var first=await Task.WhenAny(reader,writer);
+        Task[] tasks=Host?[reader,writer]:[reader,writer,ProbeLoop()];
+        var first=await Task.WhenAny(tasks);
         life.Cancel();
-        try { await Task.WhenAll(reader,writer); } catch { await first; }
+        try { await Task.WhenAll(tasks); } catch { await first; }
     }
     async Task Session(TcpClient client,CancellationToken ct)
     {
@@ -512,11 +645,11 @@ partial class Link(Settings cfg, Action<string> log)
                 using var pulse=CancellationTokenSource.CreateLinkedTokenSource(loading.Token);
                 pulse.CancelAfter(TimeSpan.FromSeconds(35));
                 bool loaded=ready.Task.IsCompletedSuccessfully;
-                byte readyFlag=(Persistent || Streaming)?(byte)24:(byte)1;
+                byte readyFlag=(Persistent || Streaming)?(byte)31:(byte)1;
                 flag[0]=loaded?readyFlag:(byte)0;
                 await stream.WriteAsync(flag,pulse.Token);
                 await stream.ReadExactlyAsync(flag,pulse.Token);
-                if(flag[0]!=0 && flag[0]!=readyFlag)throw new IOException("Watchmates version mismatch. Use 0.24.0 on both ends.");
+                if(flag[0]!=0 && flag[0]!=readyFlag)throw new IOException("Watchmates version mismatch. Use 0.31.0 on both ends.");
                 if(loaded && flag[0]==readyFlag) break;
                 await Task.Delay(200,ct);
             }
@@ -752,10 +885,12 @@ internal sealed class CrewRegistry
             owners.Any(p=>p.Value<=0 || p.Key.Length!=64 || !p.Key.All(char.IsAsciiHexDigit) || p.Key!=p.Key.ToUpperInvariant()))
             throw new InvalidDataException("Invalid crew registry.");
     }
-    public long Resolve(string player,long[] workers)
+    public bool HasOwner(string player)=>owners.ContainsKey(player);
+    public bool Free(long worker)=>worker>0 && !owners.ContainsValue(worker);
+    public long Resolve(string player,long[] workers,long requested)
     {
         if(owners.TryGetValue(player,out var saved))return workers.Contains(saved)?saved:0;
-        long free=workers.FirstOrDefault(w=>w>0 && !owners.ContainsValue(w));
+        long free=workers.Contains(requested) && Free(requested)?requested:0;
         if(free==0)return 0;
         var updated=new Dictionary<string,long>(owners){{player,free}};
         if(path!=null)PlayerKeys.SaveOwners(path,updated);

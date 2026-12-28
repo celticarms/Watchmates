@@ -39,7 +39,7 @@ try
         return IntPtr.Zero;
     };
     var asm = Assembly.LoadFrom(Path.Combine(refs, "Torpedia.dll"));
-    if (asm.GetName().Version?.ToString() != "0.1.6091.0") throw new NotSupportedException(asm.FullName);
+    if (asm.GetName().Version?.ToString() != SupportedGame.Version) throw new NotSupportedException(asm.FullName);
     Type T(string name) => asm.GetType("Torpedia." + name, true);
     // Redirect the game paths before initializing settings, content or simulation managers.
     var paths = T("Defines+Paths");

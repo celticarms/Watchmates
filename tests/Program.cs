@@ -4,6 +4,13 @@ using System.Security.Cryptography.X509Certificates;
 using System.Net;
 using System.Net.Sockets;
 
+var gate=new JoinWindow();
+if(gate.Ready(0,false,100,100) || gate.Ready(400,true,100,100) || gate.Ready(600,true,100,100) ||
+   gate.Ready(800,true,200,100) || gate.Ready(1000,true,200,100) || gate.Ready(1150,false,200,100) ||
+   gate.Ready(1200,true,200,100) || gate.Ready(1350,true,200,100) || gate.Ready(1700,true,200,100) ||
+   gate.Ready(1900,true,200,100) || !gate.Ready(2050,true,200,100) || gate.Waiting ||
+   gate.Ready(2100,true,0,0))throw new Exception("Unsafe join window transition");
+Console.WriteLine("PASS focus, resize, stalled frames and minimized startup");
 FrameTest.Run();
 if(args.Contains("--dedicated")) { await DedicatedTest.Run(); await DedicatedTest.Run(true); return; }
 if(args.Contains("--relay")) { await LobbyTest.Run(); return; }

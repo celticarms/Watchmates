@@ -6,10 +6,16 @@ static class DedicatedTest
 {
     public static async Task Run(bool streaming=false)
     {
-        using var socket=new TcpListener(IPAddress.Loopback,0);
-        socket.Start();
-        var port=((IPEndPoint)socket.LocalEndpoint).Port;
-        socket.Stop();
+        int port;
+        for(int attempt=0;;attempt++){
+            using var socket=new TcpListener(IPAddress.Loopback,0);
+            socket.Start();
+            port=((IPEndPoint)socket.LocalEndpoint).Port;
+            try{
+                using var udp=new UdpClient(new IPEndPoint(IPAddress.Loopback,port));
+                break;
+            }catch(SocketException) when(attempt<9){ }
+        }
         var dir=Directory.CreateTempSubdirectory("watchmates-owners-");
         var registry=Path.Combine(dir.FullName,"test.owners.json");
         var profiles=new Dictionary<Link,string>();
@@ -31,18 +37,26 @@ static class DedicatedTest
         var states=new Dictionary<Link,int[]>();
         long[]? crew=null;
         var accepted=new List<Order>();
+        int rolls=0,created=0;
+        SailorDraft Roll()=>new(new(++rolls,"Test",["Cheerful"],[1,2]),name=>{created++;crew=[41,52,87];return new(87,2,3,name,[]);});
+        var updated=new HashSet<Link>();
         void Pump(Link? paused=null){
             while(host.requests.TryDequeue(out var request))request.TrySetResult(data.ToArray());
-            host.Tick("match",()=>world.ToArray(),(i,v)=>world[i]=v,o=>{accepted.Add(o);if(o.Kind=="clamps") locked=false;return false;},speed,snapshot:Capture,workers:crew,helmsman:()=>41);
+            host.Tick(created==0?"match":"expanded",()=>world.ToArray(),(i,v)=>world[i]=v,o=>{accepted.Add(o);if(o.Kind=="clamps") locked=false;return false;},speed,snapshot:Capture,workers:crew,helmsman:()=>41,rollSailor:Roll);
             PumpGuests(paused);
         }
         void PumpGuests(Link? paused=null){
-            foreach(var c in clients.Where(c=>c!=paused))
-                c.Tick("match",()=>states[c].ToArray(),(i,v)=>states[c][i]=v,_=>true,followSpeed:v=>speeds[c]=v,reconcile:(s,age)=>{
+            foreach(var c in clients.Where(c=>c!=paused)){
+                if(c.RosterUpdate is {} roster){
+                    if(roster.Sailors is not [{Id:87,Persona:"Reef"}] || !updated.Add(c) || !c.AdoptRoster("expanded"))
+                        throw new Exception("Invalid live crew addition");
+                }
+                c.Tick(updated.Contains(c)?"expanded":"match",()=>states[c].ToArray(),(i,v)=>states[c][i]=v,_=>true,followSpeed:v=>speeds[c]=v,reconcile:(s,age)=>{
                     if(age<0 || (snapshots.TryGetValue(c,out var last) && last.Sequence>=s.Sequence))
                         throw new Exception("Invalid snapshot ordering");
                     snapshots[c]=s;
                 },workers:crew);
+            }
         }
         async Task Until(Func<bool> done,string label){
             using var timeout=new CancellationTokenSource(10000);
@@ -78,12 +92,11 @@ static class DedicatedTest
                 var previousPing=guest.PingStamp;
                 var frozen=serial;
                 for(int i=0;i<100 && guest.PingStamp==previousPing;i++){
-                    PumpGuests();
                     await Task.Delay(15);
                 }
                 if(guest.PingStamp<=previousPing || serial!=frozen)
                     throw new Exception("Ping waited for a simulation tick");
-                Console.WriteLine("PASS TLS ping with server simulation paused");
+                Console.WriteLine("PASS TLS ping with both client and server ticks paused");
                 var stalled=clients[0];
                 var before=snapshots[stalled].Sequence;
                 for(int i=0;i<15;i++){Pump(stalled);await Task.Delay(12);}
@@ -117,11 +130,21 @@ static class DedicatedTest
             await Until(()=>world[1]==5 && clients.All(c=>states[c][1]==5),"client change distributed");
             if(streaming){
                 crew=[41,52];
+                await Until(()=>clients.All(c=>c.Character==0 && c.Choices.SequenceEqual(new long[]{41,52})),"first join offers free workers");
+                clients[0].Submit(new("choose",52));
+                clients[1].Submit(new("choose",52));
+                await Until(()=>clients.Count(c=>c.Character==52)==1 && clients.Count(c=>c.Choices.SequenceEqual(new long[]{41}))==7,"one winner for contested worker");
+                clients.First(c=>c.Character==0).Submit(new("choose",41));
                 await Until(()=>clients.Count(c=>c.Character!=0)==2,"two crew seats");
                 var one=clients.Single(c=>c.Character==41);
                 var two=clients.Single(c=>c.Character==52);
                 var spectator=clients.First(c=>c.Character==0);
                 accepted.Clear();
+                var area=new Order("area",X:24,Y:10,Target:36,Source:11,Mode:7,Space:-1);
+                one.Submit(new("station",52));
+                spectator.Submit(area with { X=1 });
+                one.Submit(area);
+                two.Submit(new("station",52));
                 one.Submit(new("move",52));
                 one.Submit(new("sleep",0));
                 one.Submit(new("transfer",90,Source:52));
@@ -129,12 +152,20 @@ static class DedicatedTest
                 two.Submit(new("helm",Mode:1));
                 two.Submit(new("sleep",52));
                 spectator.Submit(new("move",41));
+                spectator.Submit(new("hire",241,Target:222));
+                one.Submit(new("hire-result",Mode:1));
+                one.Submit(new("trade-result",Mode:1));
+                spectator.Submit(new("demolish",Target:7));
+                spectator.Submit(new("trade"));
+                two.Submit(new("trade",Trade:new(240,241,6,0,[new("Plank",1)])));
+                one.Submit(new("hire",241,Target:231));
                 states[one][1]=3;
-                await Until(()=>accepted.Count>=2 && states[one][1]==5,"private crew commands and schedules");
-                if(accepted.Count!=2 || !accepted.Contains(new("move",41)) || !accepted.Contains(new("sleep",52)))
+                await Until(()=>accepted.Count>=6 && states[one][1]==5,"private crew commands, hiring and schedules");
+                if(accepted.Count!=6 || !accepted.Contains(area) || !accepted.Contains(new("station",52)) || !accepted.Any(x=>x.Trade?.Lines.Single()==new TradeLine("Plank",1)) || !accepted.Contains(new("hire",241,Target:231)) || !accepted.Contains(new("move",41)) || !accepted.Contains(new("sleep",52)))
                     throw new Exception("Cross-player order accepted");
                 one.Close();clients.Remove(one);
                 await Until(()=>host.Players==7 && host.Count==7,"owner disconnected");
+                if(!host.OfflineOwner(41) || host.OfflineOwner(52))throw new Exception("Offline crew detection");
                 var duplicate=Join(path:profiles[two]);
                 await Until(()=>snapshots.ContainsKey(duplicate),"second login as same profile");
                 if(clients.Any(c=>c.Character==41) || two.Character!=52 || duplicate.Character!=0)
@@ -150,13 +181,38 @@ static class DedicatedTest
                 await Until(()=>b.Character==52,"second owner joins first after restart");
                 var a=Join(path:profiles[one]);
                 await Until(()=>a.Character==41 && b.Character==52,"both original owners restored");
+                if(host.OfflineOwner(41) || host.OfflineOwner(52))throw new Exception("Owner did not reclaim seat");
+                var newcomer=Join();
+                await Until(()=>newcomer.CanCreate && newcomer.Choices.Length==0,"creation available with no free worker");
+                newcomer.Submit(new("roll-sailor"));
+                await Until(()=>newcomer.Preview?.Roll==1,"private candidate");
+                if(a.Preview!=null || b.Preview!=null || a.CanCreate)throw new Exception("Preview leaked");
+                await Task.Delay(350);
+                newcomer.Submit(new("roll-sailor"));
+                await Until(()=>newcomer.Preview?.Roll==2,"reroll");
+                newcomer.Submit(new("create-sailor",Target:1));
+                await Until(()=>newcomer.CreationError!=null,"stale roll refused");
+                newcomer.Submit(new("create-sailor",Target:2,Def:"Reef"));
+                await Until(()=>created==1,"confirmed draft created once");
+                await Until(()=>updated.Count==3 && newcomer.Character==87,"all three clients adopt new crew in place");
+                if(clients.Any(c=>c.RefreshRequired) || a.Character!=41 || b.Character!=52 || created!=1)
+                    throw new Exception("Unexpected refresh or lost ownership");
                 crew=null;
+                created=0;
             }
             foreach(var c in clients)c.Close();
             clients.Clear();
             await Until(()=>host.Players==0 && host.Count==0,"empty again");
             var back=Join();
             await Until(()=>host.Players==1 && states[back][1]==5,"reconnect retains host priorities");
+            if(streaming){
+                using var timeout=new CancellationTokenSource(10000);
+                while(!back.RefreshRequired){
+                    host.Tick("changed",()=>world.ToArray(),(_,_)=>{},_=>false,speed,snapshot:Capture,workers:crew);
+                    await Task.Delay(10,timeout.Token);
+                }
+                Console.WriteLine("PASS roster refresh survives disconnect");
+            }
         } finally {host.Close(); foreach(var c in clients)c.Close();dir.Delete(true);}
     }
 }

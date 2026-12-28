@@ -36,7 +36,9 @@ static class FrameTest
         new Random(417).NextBytes(water);
         for(int i=1;i<=130;i++){
             water[i]++;
-            var state=new Authority(i,i%5==0?[23,24]:[23],"identity",[],[new Flood(1,water[..(32000-i)])]);
+            var state=new Authority(i,i%5==0?[23,24]:[23],"identity",[],[new Flood(1,water[..(32000-i)])],
+                Fires:i%4==1?[new FireCell(241,25,10,1,100)]:[],
+                Work:i%4==1?[new HarvestWork(604,i*.02f)]:[]);
             var w=new WorldState(i,i*.05,i,2,3,4,5,1,2,3,true,[],[],[],i%2==1?state:null);
             var p=new Packet("fixture",[1],[2],[],1,w);
             var frame=tx.Encode(p);
