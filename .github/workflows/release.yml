@@ -1,0 +1,50 @@
+name: Publish Watchmates
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: write
+concurrency: release-${{ github.ref }}
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build native Linux libraries
+        run: |
+          bash server/linux/run.sh native
+          mkdir -p .tools/native
+          mv libbox2d.so libimgui.so .tools/native/
+          strip --strip-unneeded .tools/native/*.so
+          ldd -r .tools/native/*.so
+      - name: Check versions and package
+        shell: pwsh
+        run: ./release/package.ps1 -Tag $env:GITHUB_REF_NAME
+      - name: Check extracted downloads
+        run: |
+          cd ".tools/releases/$GITHUB_REF_NAME"
+          unzip -q Watchmates-Client-*.zip -d client
+          unzip -q Watchmates-Server-Windows-*.zip -d windows
+          mkdir linux
+          tar -xzf Watchmates-Server-Linux-*.tar.gz -C linux
+          cmp client/Watchmates/Code/Watchmates.dll "$GITHUB_WORKSPACE/release/inputs/Watchmates.dll"
+          test -s client/Watchmates/mod.toml
+          test -s windows/Headless/Watchmates.Headless.exe
+          test -s windows/Server/Watchmates.Server.exe
+          bash -n linux/server/linux/run.sh
+          cmp windows/Headless/Watchmates.Headless.dll linux/server/headless/bin/Release/net10.0/Watchmates.Headless.dll
+          python3 -c 'import ctypes; ctypes.CDLL("./linux/libbox2d.so"); ctypes.CDLL("./linux/libimgui.so")'
+          if find client windows linux -type f | grep -Ei '/(refs|Content|Profiles)/|/(Torpedia.*\.dll|session\.txt)$|\.(save|pk8|pdb)$'; then exit 1; fi
+      - name: Publish the three downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd ".tools/releases/$GITHUB_REF_NAME"
+          cp "$GITHUB_WORKSPACE/release/notes.md" notes.md
+          printf '\n## SHA-256\n\n```\n' >> notes.md
+          sha256sum *.zip *.tar.gz >> notes.md
+          echo '```' >> notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Watchmates $GITHUB_REF_NAME" --notes-file notes.md *.zip *.tar.gz

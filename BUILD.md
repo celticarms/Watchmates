@@ -1,4 +1,4 @@
-# Build Watchmates 0.20.0
+# Build Watchmates 0.22.0
 
 Use Windows, the .NET 10 SDK (tested with 10.0.405), Torpedia 0.1.6091.0 and TorpediaML 0.6.0. Keep the game's BRUTAL startup logo enabled. Work outside the live Mods directory.
 

@@ -1,6 +1,7 @@
 using System.Net;
 using Torpedia;
 using System.Diagnostics;
+using HarmonyLib;
 
 
 namespace Watchmates;
@@ -14,6 +15,25 @@ partial class Link
 
 public sealed partial class Mod
 {
+    // Breathe updates HeadUnderWater itself. Read that result after the call
+    // so the very first submerged breath still costs oxygen.
+    readonly record struct DeckBreath(OxygenSource? Tank,float Used);
+    static long deckBreaths;
+    static void BeforeBreath(Human __instance,out DeckBreath __state)
+    {
+        var tank=__instance.IsWorker && __instance.OnPlayerVessel
+            ? __instance.OxygenTank?.OxygenSource : null;
+        __state=new(tank,tank?.OxygenTankTimeout??0);
+    }
+    static void AfterBreath(Human __instance,DeckBreath __state)
+    {
+        if(__state.Tank is not {} tank || __instance.HeadUnderWater || !__instance.OnPlayerVessel ||
+           !ReferenceEquals(tank,__instance.OxygenTank?.OxygenSource) ||
+           tank.OxygenTankTimeout<=__state.Used)return;
+        tank.OxygenTankTimeout=__state.Used;
+        deckBreaths++;
+    }
+
     // Only the game thread touches the simulation. The native exporter owns its
     // snapshot until InFlight clears. The next capture waits for durable publication.
     sealed class Checkpoints(string store)
@@ -93,6 +113,9 @@ public sealed partial class Mod
 
     internal static int RunWorld(string[] args, Action step)
     {
+        new Harmony("watchmates.headless.breath").Patch(AccessTools.Method(typeof(Human),"Breathe"),
+            prefix:new HarmonyMethod(typeof(Mod),nameof(BeforeBreath)),
+            postfix:new HarmonyMethod(typeof(Mod),nameof(AfterBreath)));
         var clock = Stopwatch.StartNew();
         while (GameManager.GameState is not (GameState.Paused or GameState.Running) ||
               GameManager.PlayerSubmarine == null)
@@ -186,6 +209,14 @@ public sealed partial class Mod
                     if(serve && GameManager.GameState is (GameState.Running or GameState.Paused)){
                         dirty |= link.Players>0;
                         if(link.Joining)UpdateServerPause(0);
+                        // A world event can pause the game without an interactive
+                        // host to dismiss it. Resume only an occupied live world.
+                        else if(link.Players>0 && resumeSpeed==null && !checkpoints.Busy &&
+                                GameManager.GameState==GameState.Paused && GameManager.GameSpeed==GameSpeed.Paused &&
+                                GameManager.PlayerSubmarine is not null && !quit.IsCancellationRequested){
+                            Console.WriteLine($"Resuming occupied headless world at {GameTime.TotalGameTime:F3}");
+                            GameManager.GameSpeed=GameSpeed.Normal;
+                        }
                         if(!checkpoints.Busy && (!link.requests.IsEmpty ||
                             (dirty && (Environment.TickCount64>=due || link.Players==0)))){
                             checkpoints.Start(link);
@@ -240,7 +271,7 @@ public sealed partial class Mod
                     if(grid.MoleManager is {CurrentMode:Torpedia.EulerianWaterSim.MoleManager.Mode.ReadyToRender} sim)
                         sim.CurrentMode=Torpedia.EulerianWaterSim.MoleManager.Mode.ReadyToCalculate;
                 ticks++;
-                if (ticks % 600 == 0) Console.WriteLine($"Frames {ticks}, state {GameManager.GameState}, game time {GameTime.TotalGameTime:F3}");
+                if (ticks % 600 == 0) Console.WriteLine($"Frames {ticks}, state {GameManager.GameState}, game time {GameTime.TotalGameTime:F3}, deck draws prevented {deckBreaths}");
                 if (!network && ticks >= frames) break;
                 if (network)
                 {

@@ -114,7 +114,7 @@ public sealed partial class Mod
         serial=received=nextStock=lastPose=smoothFrames=poseSequence=udpApplied=0; motion=null;
         requestedAt=0;helmAssigned=false;
         posePeriod=34;poseJitter=0;
-        stock=[]; builds=[];
+        stock=[]; builds=[]; deckMotion.Clear();
         clockRate=1;
     }
 
@@ -211,7 +211,17 @@ public sealed partial class Mod
         // room/border lookup excludes that cell, even when the item is on deck.
         if(item.StoredParent is not null)return false;
         var cell=ship.AsLocalPosition(item.WorldPosition);
-        return !ship.IsOutOfBounds(cell) && ship.FindStructure(cell) is Hull;
+        if(ship.IsOutOfBounds(cell))return false;
+        if(ship.FindStructure(cell) is Hull)return true;
+        // The centre of a piled item may be above the ship's room border.
+        // Only extend the lookup vertically, never sideways over the rail.
+        Grid2 g=cell;
+        for(int drop=1;drop<=2;drop++){
+            Grid2 below=new(g.x,g.y-drop);
+            if(ship.IsOutOfBounds(below))break;
+            if(ship.FindStructure(below) is Hull)return true;
+        }
+        return false;
     }
 
     static Dictionary<long,Item> Cargo(Submarine sub)
@@ -325,7 +335,7 @@ public sealed partial class Mod
             posePeriod+=.12f*error;
             poseJitter+=.16f*(Math.Abs(error)-poseJitter);
         }
-        float window=Math.Clamp(posePeriod+.6f*poseJitter,25,100);
+        float window=Math.Clamp(posePeriod+.85f*poseJitter,28,85);
         float speed=GameManager.GameSpeed switch {GameSpeed.Half=>.5f,GameSpeed.Double=>2f,GameSpeed.Quad=>4f,_=>1f};
         return motion=new(now,window,p.X,p.Y,x,y,vx*speed,vy*speed,[]);
     }
@@ -347,10 +357,13 @@ public sealed partial class Mod
         applying=true;
         try{
             // Carry vessel motion through brief gaps. Never extrapolate actions, health or AI.
-            float lead=paused?0:Math.Min(elapsed,Math.Min(120,m.Duration+60))*.001f;
+            // Blend the prediction in with the target. Adding the full lead
+            // to the old position produces a speed surge on each new packet.
+            float lead=paused?0:t*Math.Min(elapsed,Math.Min(120,m.Duration+60))*.001f;
             float dx=Math.Clamp(m.Vx*lead,-.25f,.25f),dy=Math.Clamp(m.Vy*lead,-.25f,.25f);
             float x=m.X+(m.ToX-m.X)*t+dx,y=m.Y+(m.ToY-m.Y)*t+dy;
             ship.SetGridBasePositionWithContents(new float2(x,y),false,false);
+            FollowDeck(ship);
             foreach(var a in m.People)
                 if(!a.Agent.IsDestroying && !a.Agent.IsDead && a.Agent is not Human {CurrentBed:not null} &&
                    (a.X!=a.ToX || a.Y!=a.ToY || a.Agent is Human {IsWorker:true}))

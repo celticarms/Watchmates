@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 if [[ -x sdk/dotnet ]]; then export DOTNET_ROOT="$PWD/sdk" PATH="$PWD/sdk:$PATH"; fi
 export DOTNET_CLI_HOME="$PWD/home"
 export LD_LIBRARY_PATH="$PWD/deps/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-if [[ ${1:-} == build ]]; then
+if [[ ${1:-} == build || ${1:-} == native ]]; then
     if command -v gcc >/dev/null; then cc=(gcc); else cc=("$PWD/zig-x86_64-linux-0.14.1/zig" cc); fi
     if [[ ! -f box.tar.gz ]]; then
         curl -fsSL https://codeload.github.com/erincatto/box2d/tar.gz/refs/tags/v3.1.1 -o box.tar.gz
@@ -15,7 +15,7 @@ if [[ ${1:-} == build ]]; then
     tar xf box.tar.gz
     (cd box2d-3.1.1 && "${cc[@]}" -std=gnu17 -O2 -DNDEBUG -DBOX2D_SHARED -DBOX2D_EXPORTS -Iinclude -Isrc -fPIC -shared src/*.c -o ../libbox2d.so -lm -pthread)
     "${cc[@]}" -shared -fPIC -O2 server/linux/colors.c -o libimgui.so
-    dotnet build server/headless -c Release
+    if [[ $1 == build ]]; then dotnet build server/headless -c Release; fi
     exit
 fi
 save=${WM_SAVE:-.tools/world-test.save}

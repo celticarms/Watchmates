@@ -25,7 +25,8 @@ public sealed partial class Mod
         MoveNotice("Select your assigned crew member");
         return false;
     }
-    static string DiveStatus(Torpedia.Human h)
+    static bool showDetails;
+    static string DiveStatus(Torpedia.Human h,bool detailed=true)
     {
         var source=h.OxygenTank?.OxygenSource;
         if(source==null && !h.HeadUnderWater)return "";
@@ -34,7 +35,9 @@ public sealed partial class Mod
         string air=source==null?"No tank":$"Tank {ratio:P0}";
         string warning=ratio<=0?"NO AIR":ratio<=.10f?"CRITICAL":ratio<=.25f?"LOW AIR":"";
         if(h.HeadUnderWater && !h.HasDivingAir)warning="NO DIVING AIR";
-        return gear+" | "+air+(warning==""?"":" | "+warning+(h.HeadUnderWater?" - surface now":" - refill before diving"));
+        if(!detailed && warning=="")return h.HeadUnderWater?air:"";
+        string summary=detailed?gear+" | "+air:air;
+        return summary+(warning==""?"":" | "+warning+(h.HeadUnderWater?" - surface now":" - refill before diving"));
     }
 
     static void PingOverlay()
@@ -44,21 +47,17 @@ public sealed partial class Mod
         var visible=ImGui.Begin("Watchmates server ping",ImGuiWindowFlags.AlwaysAutoResize |
             ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoFocusOnAppearing);
         try{
-            if(visible)ImGui.Text(guest.PingMs is int ms ? $"Server ping  {ms} ms" : "Server ping  ...");
-            if(visible)ImGui.Text(guest.UdpActive ? $"Movement  UDP  {guest.MotionPing} ms" : "Movement  TCP");
-            if(visible){
-                if(MyWorker is {} mine){
-                    ImGui.Text($"You   {mine.DisplayName}  #{mine.ReferenceId}");
-                    if(DiveStatus(mine) is {Length:>0} status)ImGui.Text(status);
-                    if(ImGui.Button("Select my crew"))Torpedia.CursorManager.Instance.SelectedHuman=mine;
-                }else ImGui.Text("Spectating · waiting for crew");
-            }
-            if(visible && HelmStatus!="")ImGui.Text(HelmStatus);
             hudDirection=0;
-            if(visible && Torpedia.GameManager.PlayerSubmarine is {} sub){
-                ImGui.Text($"Throttle {sub.Throttle:F1}   {sub.HorizontalSpeed:F2} m/s");
-                if(Dock is {HasDockWinches:true} p)
-                    ImGui.Text(p.BothClampsAttached?"Dock attached":p.PortClampsLocked?"Dock lowering":"Dock released");
+            if(!visible)return;
+            var mine=MyWorker;
+            if(mine is not null){
+                if(ImGui.Button(mine.DisplayName+"###myCrew"))Torpedia.CursorManager.Instance.SelectedHuman=mine;
+            }else ImGui.Text("Spectating");
+            ImGui.SameLine();
+            ImGui.Text(guest.PingMs is int ms ? $"{ms} ms" : "...");
+            ImGui.SameLine();
+            if(ImGui.Button(showDetails?"Less###details":"More###details"))showDetails=!showDetails;
+            if(Torpedia.GameManager.PlayerSubmarine is {} sub){
                 if(sub.HasHelmsman && sub.Helm?.Operator?.ReferenceId==guest.Character){
                     ImGui.Button("Hold left");
                     if(ImGui.IsItemActive())hudDirection=-1;
@@ -68,8 +67,16 @@ public sealed partial class Mod
                     hudHeld=Environment.TickCount64;
                 }
             }
-            if(visible && moveUntil>Environment.TickCount64)ImGui.Text(moveNotice);
-            if(visible && Torpedia.CursorManager.Instance.SelectedHuman is {IsWorker:true} worker){
+            if(mine is not null && DiveStatus(mine,showDetails) is {Length:>0} status)ImGui.Text(status);
+            if(moveUntil>Environment.TickCount64)ImGui.Text(moveNotice);
+            if(!showDetails)return;
+            ImGui.Text(guest.UdpActive ? $"Movement  UDP  {guest.MotionPing} ms" : "Movement  TCP");
+            if(HelmStatus!="")ImGui.Text(HelmStatus);
+            if(Torpedia.GameManager.PlayerSubmarine is {} ship)
+                ImGui.Text($"Throttle {ship.Throttle:F1}   {ship.HorizontalSpeed:F2} m/s");
+            if(Dock is {HasDockWinches:true} p)
+                ImGui.Text(p.BothClampsAttached?"Dock attached":p.PortClampsLocked?"Dock lowering":"Dock released");
+            if(Torpedia.CursorManager.Instance.SelectedHuman is {IsWorker:true} worker){
                 if(worker.State==Torpedia.AgentState.Sleep)ImGui.Text($"Sleeping   {worker.RestRatio:P0} rest");
                 else if(actorTasks.TryGetValue(worker.ReferenceId,out var task))
                     ImGui.Text("Server task  "+ActivityLabel(worker,task));
@@ -187,7 +194,7 @@ public sealed partial class Mod
             }
             if(message!="") ImGui.Text(message);
             ImGui.Separator();
-            ImGui.Text("Watchmates 0.20.0 by celticarms | MIT");
+            ImGui.Text("Watchmates 0.22.0 by celticarms | MIT");
             ImGui.Text("BRUTAL game development framework is");
             ImGui.Text("Copyright (c) 2024 Ahwoo Limited.");
         }

@@ -1,0 +1,2 @@
+server/linux/run.sh text eol=lf
+release/inputs/* binary

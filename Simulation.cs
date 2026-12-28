@@ -193,8 +193,33 @@ public sealed partial class Mod
     static readonly Action<PhysicsThing> placeBody=AccessTools.Method(typeof(PhysicsThing),"PlaceBody")
         .CreateDelegate<Action<PhysicsThing>>();
 
+    // Rebase from an absolute ship-local sample every frame. Accumulating
+    // deltas here would double-move items already carried by the native grid.
+    readonly record struct DeckMotion(Item Item,float X,float Y,float TargetX,float TargetY,long Start);
+    static readonly Dictionary<long,DeckMotion> deckMotion=[];
+    static void FollowDeck(Submarine ship)
+    {
+        var pos=ship.WorldPosition;
+        long now=MotionTime();
+        foreach(var m in deckMotion.Values){
+            if(m.Item.IsDestroying || m.Item.StoredParent is not null)continue;
+            float t=Math.Clamp((float)System.Diagnostics.Stopwatch.GetElapsedTime(m.Start,now).TotalMilliseconds/100f,0,1);
+            PlaceLoose(m.Item,pos.X+m.X+(m.TargetX-m.X)*t,pos.Y+m.Y+(m.TargetY-m.Y)*t);
+        }
+    }
+
+    static void PlaceLoose(Item item,float x,float y)
+    {
+        var old=item.Transform.Position;
+        if(Math.Abs(old.X-x)<.0001f && Math.Abs(old.Y-y)<.0001f)return;
+        item.SetAndCacheWorldPosition(new float2(x,y));
+        placeBody(item);
+    }
+
     static void ApplyItemPoses(Submarine ship,Dictionary<long,Thing> index,StockState[] stock,Simulation? sim)
     {
+        var prior=deckMotion.Keys.ToHashSet();
+        deckMotion.Clear();
         if(sim?.Poses is not {} poses)return;
         // The inventory can be older than the movement frame carrying it.
         // Carry deck items with the rendered ship, leaving world drops absolute.
@@ -207,10 +232,15 @@ public sealed partial class Mod
             bool riding=deck.Contains(p.Id);
             float x=p.X+(riding?dx:0),y=p.Y+(riding?dy:0);
             if(!float.IsFinite(x)||!float.IsFinite(y))continue;
-            var local=t.Transform.Position;
-            if(local.X==x && local.Y==y)continue;
-            t.SetAndCacheWorldPosition(new float2(x,y));
-            placeBody(t);
+            if(riding){
+                var local=t.Transform.Position;
+                bool blend=prior.Contains(p.Id) && GameManager.GameSpeed!=GameSpeed.Paused &&
+                    Math.Abs(local.X-x)<.5f && Math.Abs(local.Y-y)<.5f;
+                deckMotion[p.Id]=new(t,(blend?local.X:x)-origin.X,(blend?local.Y:y)-origin.Y,
+                    x-origin.X,y-origin.Y,MotionTime());
+                if(blend)continue;
+            }
+            PlaceLoose(t,x,y);
         }
     }
 

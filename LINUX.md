@@ -1,5 +1,19 @@
 # Watchmates Linux compatibility test
 
+## Linux server download
+
+Extract the Linux tarball into a private directory on x86-64 Linux with glibc, ICU and the .NET 10 runtime. The release contains both native libraries and the managed server. Skip the source build. On Windows, follow BUILD.md through the two reference preparation commands. Copy your own refs directory and the game's Content/Core directory into the extracted folder, preserving capitalization. From there, run the following with your own save path and server IPv4 address.
+
+~~~bash
+export WM_SAVE="$HOME/world.save"
+bash server/linux/run.sh --self-test
+bash server/linux/run.sh --serve 192.168.1.50 47381
+~~~
+
+Install the separate Client ZIP on each player's Windows PC. Keep the printed invite private. Back up the checkpoint and its matching ownership file together.
+
+## Development setup
+
 The test targets x86-64 Debian 13 and Torpedia 0.1.6091.0. It runs the managed simulation using Linux .NET 10 and builds the native physics library for Linux. It does not launch Torpedia.exe, use Wine or require a desktop. Use trusted local game files and disposable vanilla saves. Keep the project directory private.
 
 ## On the prepared Codex VM
@@ -37,7 +51,7 @@ Replace the example with the VM's actual local IPv4. Server mode listens on TCP 
 bash server/linux/run.sh --serve 192.168.1.50 47381
 ~~~
 
-Use the Watchmates 0.20.0 Windows client with the same game version and wait for the host checkpoint. Each run uses an isolated profile. The tests do not verify long sessions, multiple graphical clients, full game parity or complete world synchronization. Keep this off the public internet while testing.
+Use the Watchmates 0.22.0 Windows client with the same game version and wait for the host checkpoint. Each run uses an isolated profile. The tests do not verify long sessions, multiple graphical clients, full game parity or complete world synchronization. Keep this off the public internet while testing.
 
 ## Windows to Linux LAN test
 
@@ -57,9 +71,9 @@ ssh codex-vm 'systemctl --user is-active watchmates-lan'
 ssh codex-vm 'systemctl --user stop watchmates-lan'
 ~~~
 
-## World synchronization in 0.20.0
+## World synchronization in 0.22.0
 
-The 0.20.0 headless host sends the current world to authenticated guests and pauses for loading. Use Join Game and wait for the server world. A guest receives the full private save. Only join trusted hosts and share the invite with trusted players. Keep a backup and use a disposable seed.
+The 0.22.0 headless host sends the current world to authenticated guests and pauses for loading. Use Join Game and wait for the server world. A guest receives the full private save. Only join trusted hosts and share the invite with trusted players. Keep a backup and use a disposable seed.
 
 With a persistent headless host, the guest skips the local StepWorld loop after loading. The server runs AI and physics, validates build requests, resolves supported inventory transfers and supplies the mission journal. It sends worker and NPC motion and task labels each network tick and updates structures, blueprints, cargo, damage, water and the journal about every 200 ms. The guest applies deaths and construction results from these snapshots. UI, drawing and local animation still run on the guest.
 
@@ -74,7 +88,7 @@ In --serve mode the supplied file seeds the first launch. Checkpoints default to
 
 Use matching game builds. The current transfer limits are 32 MiB per compressed save, 256 MiB expanded and 1 MiB per live packet. Loading has a two-minute timeout. Active players may experience a pause when a checkpoint is written.
 
-## Network updates in 0.20.0
+## Network updates in 0.22.0
 
 Upgrade both ends together. Direct connections use protocol 11, even though the private invite still starts with WM4. Old clients cannot read the new frames. The initial checkpoint uses the existing compressed save format.
 
@@ -94,31 +108,31 @@ The optional lobby relay retains its separate transport.
 
 On the Linux service, an administrator can create /run/watchmates/measure to log timing, positions and object identifiers for a test. Remove the marker afterwards. Keep the server log private because it also holds the invitation.
 
-## Diving in 0.20.0
+## Diving in 0.22.0
 
-Install 0.20.0 on the dedicated host and each client. The host decides which equipment is active. Clients apply that selection after inventory transfers and refresh the character model when the selection changes. Tank air is separate from the crew member’s breath meter.
+Install 0.22.0 on the dedicated host and each client. The host decides which equipment is active. Clients apply that selection after inventory transfers and refresh the character model when the selection changes. Tank air is separate from the crew member’s breath meter.
 
 The Watchmates overlay shows the assigned worker’s gear and tank. LOW AIR starts at 25% remaining and CRITICAL at 10%. NO DIVING AIR means the submerged worker lacks a usable supply. Order the worker back to breathable air and refill the tank. The mod does not automatically surface divers.
 
-## Equipment and crafting in 0.20.0
+## Equipment and crafting in 0.22.0
 
-Run version 0.20.0 on both ends. Dedicated clients refresh clothing when equipment changes and restore body sprites when a sleeper leaves a bed. The host reports grid membership, immersion, head submersion and remaining breath. Carried gear stays associated with a swimming worker.
+Run version 0.22.0 on both ends. Dedicated clients refresh clothing when equipment changes and restore body sprites when a sleeper leaves a bed. The host reports grid membership, immersion, head submersion and remaining breath. Carried gear stays associated with a swimming worker.
 
 The vessel shares its manufacturing queues. Add a task, wait for its row to appear, select the recipe and activate it. Orders travel over the reliable connection. The server controls the ingredients, job progress and output. A crew member must be available for the work. The operator can differ from the player who placed the order.
 
-## Movement in 0.20.0
+## Movement in 0.22.0
 
 Move Here preserves deck coordinates while the vessel moves. The server checks whether the worker can stand at the target and reach it. For a blocked deck tile it also tries the surface one cell above. A refusal leaves the existing task alone.
 
 When undocking, watch the chains retract. Each client rebuilds the links on transitions and clears them when the clamp is stowed. Held steering refreshes every 80 ms. Changes and releases go through immediately. The server drops stale steering after 350 ms.
 
-Use matching 0.20.0 clients and persistent servers. Allow TCP and UDP on the configured IPv4 game port (default 47381). TCP is required. UDP is optional and may need separate forwarding. No extra invite is needed.
+Use matching 0.22.0 clients and persistent servers. Allow TCP and UDP on the configured IPv4 game port (default 47381). TCP is required. UDP is optional and may need separate forwarding. No extra invite is needed.
 
 After the TLS join, each client registers its UDP endpoint using a fresh session key. Authenticated, independently encrypted datagrams carry the vessel pose, velocity and actor positions. The receiver discards older packets. Worlds with more than 70 actors use reliable movement to stay within the datagram size limit. Orders including helm input, crew activities, world changes, inventory and saves stay on the reliable path.
 
 The overlay shows server ping over TLS and a separate movement indicator. UDP timing includes the wait for the next snapshot. Reliable snapshots continue during UDP operation and return to full frequency if acknowledgements stop. A blocked UDP port can show TCP throughout a session. Both paths require the TLS connection to stay open.
 
-## Personal crew in 0.20.0
+## Personal crew in 0.22.0
 
 On a persistent dedicated server each new profile claims the first unreserved living worker in reference ID order. The server reserves that worker across disconnects and restarts. The game selects your worker on join. Close the inventory panel if it covers the Watchmates overlay. Use Select my crew to return to your character. Movement orders, sleep, helm assignment, work priorities, schedules and personal inventory transfers are restricted to your worker. Only the helm operator's player can steer. Construction, dock controls, common storage and missions are shared. Native AI and needs remain active.
 

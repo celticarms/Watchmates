@@ -21,6 +21,34 @@ public sealed partial class Mod
     }
 
     // Runs in the isolated headless world. Never write the mutated test world to disk.
+    static void CheckDeckBreath(Human worker)
+    {
+        if(!worker.OnPlayerVessel || worker.HeadUnderWater ||
+            worker.OxygenTank?.OxygenSource is not {} tank)return;
+        var saved=tank.OxygenTankTimeout;
+        try{
+            tank.OxygenTankTimeout=2;
+            BeforeBreath(worker,out var deck);
+            tank.OxygenTankTimeout=3;
+            AfterBreath(worker,deck);
+            if(tank.OxygenTankTimeout!=2)throw new Exception("Deck oxygen loss");
+            BeforeBreath(worker,out var dive);
+            CrewCondition.Add(worker,CrewConditions.HeadUnderWater,1);
+            tank.OxygenTankTimeout=3;
+            AfterBreath(worker,dive);
+            if(tank.OxygenTankTimeout!=3)throw new Exception("Submerged oxygen draw cancelled");
+            CrewCondition.Remove(worker,CrewConditions.HeadUnderWater);
+            BeforeBreath(worker,out var refill);
+            tank.OxygenTankTimeout=0;
+            AfterBreath(worker,refill);
+            if(tank.OxygenTankTimeout!=0)throw new Exception("Refill cancelled");
+            Console.WriteLine($"PASS deck, submersion and refill for {worker.ReferenceId}");
+        }finally{
+            if(worker.HeadUnderWater)CrewCondition.Remove(worker,CrewConditions.HeadUnderWater);
+            tank.OxygenTankTimeout=saved;
+        }
+    }
+
     static int InventoryTest()
     {
         var ship=GameManager.PlayerSubmarine!;
@@ -29,6 +57,7 @@ public sealed partial class Mod
         var deck=stock.FirstOrDefault(r=>r.Def=="Seaweed" && r.Count>=2 && r.Container==0);
         if(people.Length!=2 || deck is null)
             throw new InvalidOperationException("Use a save with two free hands and a stack of seaweed on deck.");
+        foreach(var worker in people)CheckDeckBreath(worker);
         var state=CaptureAuthority();
         var id=Objects().Max(t=>t.ReferenceId)+1;
         var split=deck with {Id=id,Count=1};
@@ -66,6 +95,14 @@ public sealed partial class Mod
         ApplyItemPoses(ship,Objects().ToDictionary(t=>t.ReferenceId),stock,snapshot);
         if(loose.Transform.Position.X!=start.X || loose.Transform.Position.Y!=start.Y)
             throw new Exception("Loose stack position did not reconcile.");
+        var shifted=snapshot with {CargoOriginX=ship.WorldPosition.X-1.25f};
+        ApplyItemPoses(ship,Objects().ToDictionary(t=>t.ReferenceId),stock,shifted);
+        FollowDeck(ship);
+        FollowDeck(ship);
+        if(Math.Abs(loose.Transform.Position.X-start.X-1.25f)>.001f)
+            throw new Exception("Deferred cargo frame did not preserve deck offset.");
+        ApplyItemPoses(ship,Objects().ToDictionary(t=>t.ReferenceId),stock,snapshot);
+        Console.WriteLine("PASS deck offset and repeated physics placement");
         Check(state,stock);
         Console.WriteLine("PASS inventory split, pickup, repeat, handoff, stow and removal");
         return 0;
