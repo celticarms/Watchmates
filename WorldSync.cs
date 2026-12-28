@@ -206,6 +206,9 @@ public sealed partial class Mod
     static bool IsCrewCargo(Item item,Submarine ship)
     {
         if(item.StoredParent is Human {IsWorker:true})return true;
+        // A floating item can overlap the ship as it sails past. Respect the
+        // native drift state before the geometric deck fallback.
+        if(item.StoredParent is null && item.IsAdrift)return false;
         if(item.FindCurrentGridBase() is {} grid)return ReferenceEquals(grid,ship);
         // Loose stacks can rest on the slope inside a hull cell. Torpedia's
         // room/border lookup excludes that cell, even when the item is on deck.
@@ -317,6 +320,8 @@ public sealed partial class Mod
             ship.HorizontalSpeed=pose.Vx;
             ship.VerticalSpeed=pose.Vy;
             var live=LiveActors();
+            ApplyHelm(ship,pose.Throttle,live.GetValueOrDefault(pose.OperatorId) as Human,
+                pose.InPosition,pose.HelmAssigned);
             foreach(var p in pose.People)
                 if(live.TryGetValue(p.Id,out var a) && !a.IsDead)MoveAgent(a,p.X,p.Y);
         }finally{applying=false;}
@@ -418,7 +423,7 @@ public sealed partial class Mod
             rb.AngularVelocity=w.Spin;
             if(link.Streaming){sub.HorizontalSpeed=w.Vx;sub.VerticalSpeed=w.Vy;}
         }
-        sub.Throttle=w.Throttle;
+        if(!link.Streaming)sub.Throttle=w.Throttle;
         sub.CurrentBallastWaterWeight=Math.Clamp(w.Ballast,0,sub.MaxBallastWaterWeight);
         sub.CurrentBallastTarget=w.Target;
         for(int i=0;i<roster.Count;i++)
@@ -469,12 +474,9 @@ public sealed partial class Mod
             if(link.Streaming || distance2>.0025f)MoveAgent(h,p.X+dx,p.Y+dy);
         }
         if(link.Streaming && w.Actors!=null)ApplyActors(w.Actors,positions);
-        if(link.Streaming && sub.Helm is {} helm){
-            helm.Operator=(w.OperatorId==0?null:roster.Find(h=>h.ReferenceId==w.OperatorId))!;
-            helm.IsOperatorInPosition=helm.Operator is not null && w.InPosition;
-            helmAssigned=w.HelmAssigned;
-            if(helmAssigned || helm.IsOperated)requestedAt=0;
-        }
+        // A delayed reliable update must not overwrite newer UDP steering state.
+        if(link.Streaming && positions)
+            ApplyHelm(sub,w.Throttle,roster.Find(h=>h.ReferenceId==w.OperatorId),w.InPosition,w.HelmAssigned);
         if(w.State!=null && w.State.Revision>applied)
         {
             if(link.Streaming){

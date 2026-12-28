@@ -26,7 +26,7 @@ static class DedicatedTest
         bool locked=true;
         var snapshots=new Dictionary<Link,WorldState>();
         WorldState Capture()=>new(++serial,25,1,2,3,4,0,1,2,3,locked,
-            [new(1,4,5,1,2500,Grid:-1,Wet:true,Submerged:true,Air:7.5f,ActiveGear:[12,13]),new(2,5,5,1,2000,Bed:255)],[new(2,"food",3,7,TankUsed:718f),new(19,"Seaweed",20,1,InHand:true)],[new(3,"hull",7,8,0.4f)],new(serial,[2],"trial",[new(4,.15f)],[new(5,[7,8,9])],new([new(9,"panel",1,2,0,1,1)],"journal",[new(2,4,5)],[new(254,[new(6,16,1,0,true,1,false)],2.5f,6)])),[new(1,1,2,0,false,"idle",true),new(2,4,5,1,true,"rest",true,1)]);
+            [new(1,4,5,1,2500,Grid:-1,Wet:true,Submerged:true,Air:7.5f,ActiveGear:[12,13]),new(2,5,5,1,2000,Bed:255)],[new(2,"food",3,7,TankUsed:718f),new(19,"Seaweed",20,1,InHand:true)],[new(3,"hull",7,8,0.4f)],new(serial,[2],"trial",[new(4,.15f)],[new(5,[7,8,9])],new([new(9,"panel",1,2,0,1,1)],"journal",[new(2,4,5)],[new(254,[new(6,16,1,0,true,1,false)],2.5f,6)])),[new(1,1,2,0,false,"idle",true),new(2,4,5,1,true,"rest",true,1)],OperatorId:1,InPosition:true,HelmAssigned:true);
         var speeds=new Dictionary<Link,int>();
         var states=new Dictionary<Link,int[]>();
         long[]? crew=null;
@@ -68,7 +68,7 @@ static class DedicatedTest
                 await Until(()=>clients.All(c=>snapshots.TryGetValue(c,out var w)&&w.Sequence>first+5),"independent streaming to eight idle guests");
                 await Until(()=>clients.All(c=>c.PingMs is >=0),"per-guest server ping on eight idle streams");
                 await Until(()=>clients.Take(7).All(c=>c.UdpActive && c.MotionPackets>=4),"seven simultaneous UDP routes");
-                if(clients[7].UdpActive || clients[0].TakePose() is not {X:1,Y:2,People.Length:2})
+                if(clients[7].UdpActive || clients[0].TakePose() is not {X:1,Y:2,People.Length:2,OperatorId:1,Throttle:1,InPosition:true,HelmAssigned:true})
                     throw new Exception("Unexpected UDP pose or fallback");
                 Console.WriteLine("PASS mixed UDP and reliable-only guests");
                 // Drain outstanding inputs, then issue new probes with no host ticks.

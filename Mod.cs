@@ -26,6 +26,7 @@ public sealed partial class Mod : ITorpediaMod
     {
         log = message => context.Log(message);
         AppDomain.CurrentDomain.ProcessExit+=(_,_)=>ClearDownloadedWorld();
+        if(WindowFocus.Enabled) Torpedia.App.DisplayModeController.ForcedMode=DisplayMode.Windowed;
         InstallHooks();
         StartDedicated();
     }
@@ -154,6 +155,7 @@ public sealed partial class Mod : ITorpediaMod
                 roster.Select(h=>h.ReferenceId).ToArray(),()=>GameManager.PlayerSubmarine.Helm?.Operator?.ReferenceId??0);
             if(!dedicated && link.Streaming && previous!=link.Character && MyWorker is {} me){
                 CursorManager.Instance.SelectedHuman=me;
+                CameraController.FlyToVesselAndLock();
                 log($"Assigned crew {me.ReferenceId} {me.DisplayName}");
             }
             if(needsRecovery || link.RefreshRequired){Recover();return;}

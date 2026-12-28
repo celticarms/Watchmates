@@ -10,6 +10,16 @@ public sealed partial class Mod
         AccessTools.Method(typeof(Submarine),"ChangeBallast",[typeof(float)]);
     static int remoteDirection, localDirection, sent;
     static long expires;
+    static long steeringWorker;
+    static void ApplyHelm(Submarine ship,float throttle,Human? driver,bool inPosition,bool assigned)
+    {
+        ship.Throttle=throttle;
+        if(ship.Helm is not {} helm)return;
+        helm.Operator=driver!;
+        helm.IsOperatorInPosition=driver is not null && inPosition;
+        helmAssigned=assigned;
+        if(assigned || helm.IsOperated)requestedAt=0;
+    }
     static long nextHelmRefresh;
     static int hudDirection;
     static long hudHeld;
@@ -61,8 +71,9 @@ public sealed partial class Mod
         // Replicas skip the local simulation, including GridTickManager.Update.
         // Read the configured bindings from the render loop instead.
         if(link?.Streaming==true){
-            if(link.Character==0 || GameManager.PlayerSubmarine?.Helm?.Operator?.ReferenceId!=link.Character){
-                sent=localDirection=0;delta=0;return;
+            if(link.Character==0 || GameManager.PlayerSubmarine is not {HasHelmsman:true} ship ||
+               ship.Helm?.Operator?.ReferenceId!=link.Character){
+                sent=localDirection=hudDirection=0;delta=0;return;
             }
             localDirection=(Controls.MoveRight.IsDown?1:0)-(Controls.MoveLeft.IsDown?1:0);
             if(Environment.TickCount64-hudHeld<100 && hudDirection!=0)localDirection=hudDirection;
@@ -84,6 +95,10 @@ public sealed partial class Mod
     {
         __state=0;
         if (!Local(__instance)) return;
+        if(dedicated && (!__instance.HasHelmsman || __instance.Helm?.Operator?.ReferenceId!=steeringWorker)){
+            remoteDirection=0;
+            expires=0;
+        }
         bool right=Controls.MoveRight.IsDown, left=Controls.MoveLeft.IsDown;
         localDirection=(right?1:0)-(left?1:0);
         if (right || left || Environment.TickCount64>=expires) return;

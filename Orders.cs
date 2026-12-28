@@ -181,6 +181,8 @@ public sealed partial class Mod
             if(link?.Streaming==true && o.Kind is ("build" or "move"))return false;
             if (o.Kind=="helm" && o.Mode is >= -1 and <= 1)
             {
+                if(dedicated && !sub.HasHelmsman)return false;
+                steeringWorker=sub.Helm?.Operator?.ReferenceId??0;
                 remoteDirection=o.Mode;
                 expires=Environment.TickCount64+350;
                 return true;

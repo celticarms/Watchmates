@@ -103,6 +103,21 @@ public sealed partial class Mod
             throw new Exception("Deferred cargo frame did not preserve deck offset.");
         ApplyItemPoses(ship,Objects().ToDictionary(t=>t.ReferenceId),stock,snapshot);
         Console.WriteLine("PASS deck offset and repeated physics placement");
+        // A passing hull overlaps a floating stack. Only the replica's
+        // coordinate frame should change, never the server's physics.
+        var setDrift=HarmonyLib.AccessTools.PropertySetter(typeof(Item),nameof(Item.IsAdrift))
+            .CreateDelegate<Action<Item,bool>>();
+        bool originalDrift=loose.IsAdrift;
+        try{
+            setDrift(loose,true);
+            var passing=Cargo(ship).Values.Select(CaptureItem).ToArray();
+            if(passing.Any(row=>row.Id==deck.Id))throw new Exception("Adrift stack classified as deck cargo");
+            ApplyItemPoses(ship,Objects().ToDictionary(t=>t.ReferenceId),passing,shifted);
+            FollowDeck(ship);
+            if(Math.Abs(loose.Transform.Position.X-start.X)>.001f)
+                throw new Exception("Adrift stack followed passing ship");
+        }finally{setDrift(loose,originalDrift);}
+        Console.WriteLine("PASS adrift stack keeps world coordinates");
         Check(state,stock);
         Console.WriteLine("PASS inventory split, pickup, repeat, handoff, stow and removal");
         return 0;

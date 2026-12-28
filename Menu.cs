@@ -71,6 +71,10 @@ public sealed partial class Mod
             if(moveUntil>Environment.TickCount64)ImGui.Text(moveNotice);
             if(!showDetails)return;
             ImGui.Text(guest.UdpActive ? $"Movement  UDP  {guest.MotionPing} ms" : "Movement  TCP");
+            if(ImGui.Button(Torpedia.CameraController.IsLockedToVessel?"Free camera":"Follow ship")){
+                if(Torpedia.CameraController.IsLockedToVessel)Torpedia.CameraController.ReleaseLock();
+                else Torpedia.CameraController.FlyToVesselAndLock();
+            }
             if(HelmStatus!="")ImGui.Text(HelmStatus);
             if(Torpedia.GameManager.PlayerSubmarine is {} ship)
                 ImGui.Text($"Throttle {ship.Throttle:F1}   {ship.HorizontalSpeed:F2} m/s");
@@ -92,6 +96,7 @@ public sealed partial class Mod
     }
     static void Menu()
     {
+        WindowFocus.Place();
         ImGui.SetNextWindowPos(new float2(28,90),ImGuiCond.FirstUseEver);
         var show=ImGui.Begin("Watchmates | Direct IP",ImGuiWindowFlags.AlwaysAutoResize);
         try
@@ -194,7 +199,7 @@ public sealed partial class Mod
             }
             if(message!="") ImGui.Text(message);
             ImGui.Separator();
-            ImGui.Text("Watchmates 0.22.0 by celticarms | MIT");
+            ImGui.Text("Watchmates 0.24.0 by celticarms | MIT");
             ImGui.Text("BRUTAL game development framework is");
             ImGui.Text("Copyright (c) 2024 Ahwoo Limited.");
         }

@@ -7,11 +7,13 @@ using System.Security.Cryptography;
 
 namespace Watchmates;
 
-// Every datagram is self-contained. Only poses cross this channel.
-internal record Pose(long Sequence,float X,float Y,float Vx,float Vy,float Spin,ItemPose[] People);
+// Pose and helm readback share a tick. Input still uses the reliable channel.
+internal record Pose(long Sequence,float X,float Y,float Vx,float Vy,float Spin,ItemPose[] People,
+    float Throttle,long OperatorId,bool InPosition,bool HelmAssigned);
 
 partial class Link
 {
+    const int PoseHeader=50, PoseEnvelope=32, PoseStride=16, MaxActors=69;
     readonly ConcurrentDictionary<long,Route> routes=new();
     UdpClient? socket;
     Pose? newest;
@@ -56,12 +58,13 @@ partial class Link
         public bool Offer(UdpClient udp,WorldState w,long now)
         {
             var ep=Destination;
-            if(ep==null || now-Volatile.Read(ref LastHello)>1500 || w.Actors is not {} people || people.Length>70)return false;
+            if(ep==null || now-Volatile.Read(ref LastHello)>1500 || w.Actors is not {} people || people.Length>MaxActors)return false;
             if(Interlocked.Exchange(ref busy,1)==0){
-                using var bytes=new MemoryStream(36+16*people.Length);
+                using var bytes=new MemoryStream(PoseHeader+PoseStride*people.Length);
                 using var b=new BinaryWriter(bytes);
                 b.Write(w.Sequence);b.Write(w.X);b.Write(w.Y);b.Write(w.Vx);b.Write(w.Vy);b.Write(w.Spin);
                 b.Write(Volatile.Read(ref Echo));
+                b.Write(w.Throttle);b.Write(w.OperatorId);b.Write(w.InPosition);b.Write(w.HelmAssigned);
                 foreach(var a in people){b.Write(a.Id);b.Write(a.X);b.Write(a.Y);}
                 Volatile.Write(ref Sent,w.Sequence);
                 _=Send(udp,ep,Seal(false,bytes.ToArray()));
@@ -124,15 +127,20 @@ partial class Link
                 var pendingRead=udp.ReceiveAsync(ct).AsTask();
                 if(await Task.WhenAny(pendingRead,registration)==registration){await registration;return;}
                 var data=(await pendingRead).Buffer;
-                if(!MotionEnabled || data.Length is <68 or >1188 || (data.Length-68)%16!=0)continue;
-                var body=new byte[data.Length-32];
+                int payload=data.Length-PoseEnvelope-PoseHeader;
+                if(!MotionEnabled || payload<0 || payload>MaxActors*PoseStride || payload%PoseStride!=0)continue;
+                var body=new byte[data.Length-PoseEnvelope];
                 if(!route.Open(false,data,body))continue;
                 using var r=new BinaryReader(new MemoryStream(body));
                 long seq=r.ReadInt64();
                 float x=r.ReadSingle(),y=r.ReadSingle(),vx=r.ReadSingle(),vy=r.ReadSingle(),spin=r.ReadSingle();
                 long stamp=r.ReadInt64();
                 if(seq<=last || !float.IsFinite(x+y+vx+vy+spin) || Math.Abs(vx)>1000 || Math.Abs(vy)>1000)continue;
-                var people=new ItemPose[(data.Length-68)/16];
+                float throttle=r.ReadSingle();
+                long driver=r.ReadInt64();
+                bool inPosition=r.ReadBoolean(),assigned=r.ReadBoolean();
+                if(!float.IsFinite(throttle))continue;
+                var people=new ItemPose[payload/PoseStride];
                 for(int i=0;i<people.Length;i++)people[i]=new(r.ReadInt64(),r.ReadSingle(),r.ReadSingle());
                 if(people.Any(p=>!float.IsFinite(p.X+p.Y)))continue;
                 if(stamp>echo){
@@ -141,7 +149,7 @@ partial class Link
                 }
                 Volatile.Write(ref last,seq);
                 Volatile.Write(ref arrival,Environment.TickCount64);
-                Interlocked.Exchange(ref newest,new Pose(seq,x,y,vx,vy,spin,people));
+                Interlocked.Exchange(ref newest,new Pose(seq,x,y,vx,vy,spin,people,throttle,driver,inPosition,assigned));
                 Interlocked.Increment(ref MotionPackets);
             }
         }catch(Exception e) when(e is SocketException or ObjectDisposedException or OperationCanceledException){

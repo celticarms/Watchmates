@@ -1,4 +1,8 @@
-Watchmates 0.22.0 keeps deck spray and shallow water from draining diving tanks while a crew member's head is above water. This preview also simplifies the multiplayer overlay and smooths ship movement and loose cargo.
+Watchmates 0.24.0
+
+Steering commands remain reliable. Movement updates now include throttle, operator and station readiness from the same server tick. Changing operators clears held input. A low helm can still lose its operator when waves cover the controls. Raise the helm above the waterline and provide ladder access. Existing ships are not modified automatically.
+
+Loose cargo keeps native physics. Items marked adrift use world positions even when the ship passes over them. Dedicated clients lock the camera to the ship on crew assignment. Open More to release or restore the lock. For two clients on one PC, set $env:WM_WINDOWED='1' in PowerShell before starting TorpediaML from that shell. For a side-by-side layout, also set $env:WM_WINDOW_SIDE='left' before starting one copy and $env:WM_WINDOW_SIDE='right' before starting the other. Each window needs at least 960 pixels of width. Use separate local player slots and Alt+Tab to switch between clients. These settings apply to processes launched from that shell.
 
 - **Client ZIP** — Extract into the Torpedia Mods folder on each Windows gaming PC. Enable Watchmates in TorpediaML and restart.
 - **Server-Linux-x64 tar.gz** — Extract outside Mods and follow the Linux server download section in LINUX.md.

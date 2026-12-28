@@ -512,11 +512,11 @@ partial class Link(Settings cfg, Action<string> log)
                 using var pulse=CancellationTokenSource.CreateLinkedTokenSource(loading.Token);
                 pulse.CancelAfter(TimeSpan.FromSeconds(35));
                 bool loaded=ready.Task.IsCompletedSuccessfully;
-                byte readyFlag=(Persistent || Streaming)?(byte)22:(byte)1;
+                byte readyFlag=(Persistent || Streaming)?(byte)24:(byte)1;
                 flag[0]=loaded?readyFlag:(byte)0;
                 await stream.WriteAsync(flag,pulse.Token);
                 await stream.ReadExactlyAsync(flag,pulse.Token);
-                if(flag[0]!=0 && flag[0]!=readyFlag)throw new IOException("Watchmates version mismatch. Use 0.22.0 on both ends.");
+                if(flag[0]!=0 && flag[0]!=readyFlag)throw new IOException("Watchmates version mismatch. Use 0.24.0 on both ends.");
                 if(loaded && flag[0]==readyFlag) break;
                 await Task.Delay(200,ct);
             }
