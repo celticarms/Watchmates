@@ -10,10 +10,42 @@ public sealed partial class Mod
         AccessTools.Method(typeof(Submarine),"ChangeBallast",[typeof(float)]);
     static int remoteDirection, localDirection, sent;
     static long expires;
+    static long nextHelmRefresh;
+    static int hudDirection;
+    static long hudHeld;
     static float delta;
+    static long requestedAt;
+    static bool helmAssigned;
+    static string HelmStatus=>GameManager.PlayerSubmarine?.HasHelmsman==true?"Helm operating":
+        helmAssigned?"Helm assigned":requestedAt==0?"":Environment.TickCount64-requestedAt<3000?
+        "Helm requested":Environment.TickCount64-requestedAt<7000?"Helm not assigned":"";
+
+    static bool RequestOperator(Device __instance,Human __0)
+    {
+        if(!Replica || __instance is not Helm || !ReferenceEquals(__instance,GameManager.PlayerSubmarine?.Helm))
+            return true;
+        if(!Mine(__0))return false;
+        link!.Submit(new("operate-helm",__0.ReferenceId,Target:__instance.ReferenceId));
+        requestedAt=Environment.TickCount64;
+        return false;
+    }
+    static void AssignHelm(Order order,List<Human> crew)
+    {
+        var helm=GameManager.PlayerSubmarine?.Helm;
+        if(helm is null || helm.ReferenceId!=order.Target || helm.IsDestroying ||
+           helm.IsDisabledByDamage || helm.IsFloodedOut || helm.IsManned)return;
+        var person=crew.Find(h=>h.OnPlayerVessel && h.IsAlive &&
+            (order.Person==0 || h.ReferenceId==order.Person));
+        if(person is null)return;
+        person.ClearMoveOrder();
+        helm.StartOperating(person);
+        log($"Helm order received for worker {person.ReferenceId}, task {person.Task?.GetType().Name}");
+    }
 
     static void HookHelm(Harmony harmony)
     {
+        harmony.Patch(AccessTools.Method(typeof(Device),"StartOperating",[typeof(Human)]),
+            prefix:new HarmonyMethod(typeof(Mod),nameof(RequestOperator)));
         harmony.Patch(AccessTools.Method(typeof(Submarine),"UpdateThrottleInput"),
             prefix:new HarmonyMethod(typeof(Mod),nameof(BeforeThrottle)),
             finalizer:new HarmonyMethod(typeof(Mod),nameof(AfterThrottle)));
@@ -26,7 +58,22 @@ public sealed partial class Mod
     }
     static void SendHelm()
     {
-        if (localDirection!=0 || sent!=0) link!.Submit(new("helm",Mode:localDirection));
+        // Replicas skip the local simulation, including GridTickManager.Update.
+        // Read the configured bindings from the render loop instead.
+        if(link?.Streaming==true){
+            if(link.Character==0 || GameManager.PlayerSubmarine?.Helm?.Operator?.ReferenceId!=link.Character){
+                sent=localDirection=0;delta=0;return;
+            }
+            localDirection=(Controls.MoveRight.IsDown?1:0)-(Controls.MoveLeft.IsDown?1:0);
+            if(Environment.TickCount64-hudHeld<100 && hudDirection!=0)localDirection=hudDirection;
+        }
+        // Changes and release are immediate. Refresh held input well inside
+        // the server's 350 ms expiry without filling the reliable stream.
+        long now=Environment.TickCount64;
+        if(localDirection!=sent || (localDirection!=0 && now>=nextHelmRefresh)){
+            link!.Submit(new("helm",Mode:localDirection));
+            nextHelmRefresh=now+80;
+        }
         sent=localDirection;
         if (delta!=0) link!.Submit(new("ballast",Angle:delta));
         delta=0;

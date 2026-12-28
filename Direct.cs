@@ -73,15 +73,15 @@ partial class Link
 {
     public volatile string LanCode="",InternetCode="",Status="Connecting...";
     public bool Connected=>Volatile.Read(ref connected)>0;
-    public int Count=>1+Volatile.Read(ref connected);
+    public int Count=>(cfg.Dedicated ? 0 : 1)+Volatile.Read(ref connected);
     int connected,started;
     IPAddress? router;
     byte[]? fingerprint;
     public string Address=>cfg.Address.ToString();
     public string ManualCode(IPAddress ip)=>Invite.Pack(ip,cfg.Port,fingerprint!,cfg.Key);
-    public static Link Start(Settings settings,IPAddress? gateway,Action<string> logger)
+    public static Link Start(Settings settings,IPAddress? gateway,Action<string> logger,bool persistent=false)
     {
-        var l=new Link(settings,logger){router=gateway};
+        var l=new Link(settings,logger){Persistent=persistent,router=gateway};
         l.Begin();
         return l;
     }
@@ -116,5 +116,6 @@ partial class Link
         catch(Exception) when(ct.IsCancellationRequested) {}
     }
 }
+
 
 

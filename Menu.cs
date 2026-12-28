@@ -10,6 +10,79 @@ public sealed partial class Mod
     static string message="";
     static Task<(Settings Config,IPAddress? Gateway)>? starting;
     static bool autoMap=true;
+    static int profileSlot=1;
+    static Torpedia.Human? MyWorker {
+        get {
+            if(link is not {Streaming:true,Character:>0})return null;
+            var pool=Torpedia.Agents.DensePool;
+            foreach(var slot in pool.ActiveSlots)
+                if(pool.AtSlot(slot) is Torpedia.Human {IsWorker:true,IsDead:false} h && h.ReferenceId==link.Character)return h;
+            return null;
+        }
+    }
+    static bool Mine(Torpedia.Human? worker){
+        if(worker is not null && worker.ReferenceId==link?.Character)return true;
+        MoveNotice("Select your assigned crew member");
+        return false;
+    }
+    static string DiveStatus(Torpedia.Human h)
+    {
+        var source=h.OxygenTank?.OxygenSource;
+        if(source==null && !h.HeadUnderWater)return "";
+        float ratio=Math.Clamp(source?.RemainingRatio??0,0,1);
+        string gear=h.HasDivingEquipment?"Diving gear active":"Diving gear inactive";
+        string air=source==null?"No tank":$"Tank {ratio:P0}";
+        string warning=ratio<=0?"NO AIR":ratio<=.10f?"CRITICAL":ratio<=.25f?"LOW AIR":"";
+        if(h.HeadUnderWater && !h.HasDivingAir)warning="NO DIVING AIR";
+        return gear+" | "+air+(warning==""?"":" | "+warning+(h.HeadUnderWater?" - surface now":" - refill before diving"));
+    }
+
+    static void PingOverlay()
+    {
+        if(dedicated || vessel==null || link is not {Streaming:true,Host:false} guest)return;
+        ImGui.SetNextWindowPos(new float2(438,80),ImGuiCond.Once);
+        var visible=ImGui.Begin("Watchmates server ping",ImGuiWindowFlags.AlwaysAutoResize |
+            ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoFocusOnAppearing);
+        try{
+            if(visible)ImGui.Text(guest.PingMs is int ms ? $"Server ping  {ms} ms" : "Server ping  ...");
+            if(visible)ImGui.Text(guest.UdpActive ? $"Movement  UDP  {guest.MotionPing} ms" : "Movement  TCP");
+            if(visible){
+                if(MyWorker is {} mine){
+                    ImGui.Text($"You   {mine.DisplayName}  #{mine.ReferenceId}");
+                    if(DiveStatus(mine) is {Length:>0} status)ImGui.Text(status);
+                    if(ImGui.Button("Select my crew"))Torpedia.CursorManager.Instance.SelectedHuman=mine;
+                }else ImGui.Text("Spectating · waiting for crew");
+            }
+            if(visible && HelmStatus!="")ImGui.Text(HelmStatus);
+            hudDirection=0;
+            if(visible && Torpedia.GameManager.PlayerSubmarine is {} sub){
+                ImGui.Text($"Throttle {sub.Throttle:F1}   {sub.HorizontalSpeed:F2} m/s");
+                if(Dock is {HasDockWinches:true} p)
+                    ImGui.Text(p.BothClampsAttached?"Dock attached":p.PortClampsLocked?"Dock lowering":"Dock released");
+                if(sub.HasHelmsman && sub.Helm?.Operator?.ReferenceId==guest.Character){
+                    ImGui.Button("Hold left");
+                    if(ImGui.IsItemActive())hudDirection=-1;
+                    ImGui.SameLine();
+                    ImGui.Button("Hold right");
+                    if(ImGui.IsItemActive())hudDirection=1;
+                    hudHeld=Environment.TickCount64;
+                }
+            }
+            if(visible && moveUntil>Environment.TickCount64)ImGui.Text(moveNotice);
+            if(visible && Torpedia.CursorManager.Instance.SelectedHuman is {IsWorker:true} worker){
+                if(worker.State==Torpedia.AgentState.Sleep)ImGui.Text($"Sleeping   {worker.RestRatio:P0} rest");
+                else if(actorTasks.TryGetValue(worker.ReferenceId,out var task))
+                    ImGui.Text("Server task  "+ActivityLabel(worker,task));
+                if(worker.IsAlive && worker.ReferenceId==guest.Character){
+                    if(ImGui.Button("Go to bed")){guest.Submit(new("sleep",worker.ReferenceId));MoveNotice("Sleep order sent");}
+                    if(Torpedia.GameManager.PlayerSubmarine?.Helm is {} station && !station.IsOperated){
+                        ImGui.SameLine();
+                        if(ImGui.Button("Operate helm"))RequestOperator(station,worker);
+                    }
+                }
+            }
+        }finally{ImGui.End();}
+    }
     static void Menu()
     {
         ImGui.SetNextWindowPos(new float2(28,90),ImGuiCond.FirstUseEver);
@@ -17,6 +90,18 @@ public sealed partial class Mod
         try
         {
             if(!show)return;
+            if(dedicated)
+            {
+                ImGui.Text("Dedicated server | Graphics enabled");
+                if(link==null) ImGui.Text("Stopped. Restart the server launcher.");
+                else {
+                    ImGui.Text($"{link.Count} / 8 connected | {link.Address}:{serverPort}");
+                    if(link.LanCode!="" && ImGui.Button("Copy private code")) Copy(link.LanCode);
+                    ImGui.Text("Load a disposable matching save.");
+                    if(ImGui.Button("Stop server")) Stop("Operator stopped the server.");
+                }
+                return;
+            }
             if(starting!=null)
             {
                 if(!starting.IsCompleted){ImGui.Text("Preparing private invite...");return;}
@@ -70,7 +155,7 @@ public sealed partial class Mod
                         ImGui.Text("Share privately. Load matching test saves.");
                     }
                 }
-                else ImGui.Text(link.Connected?"Connected. Load the same test save.":"Connecting directly...");
+                else ImGui.Text(link.Connected?"Connected. Wait for server world or load the host's save.":"Connecting directly...");
                 if(ImGui.Button("Leave Room")) Stop("Left room.");
                 return;
             }
@@ -87,11 +172,13 @@ public sealed partial class Mod
             ImGui.Separator();
             input??=new ImInputString(144,"");
             ImGui.InputText("Join code",input,ImGuiInputTextFlags.Password);
+            if(ImGui.Button($"Local player {profileSlot}  >"))profileSlot=profileSlot%8+1;
+            ImGui.SameLine();
             if(ImGui.Button("Join Game"))
             {
                 try
                 {
-                    var guest=Invite.Parse(input.ToString());
+                    var guest=Invite.Parse(input.ToString()) with {Profile=PlayerKeys.PathFor(profileSlot)};
                     input.Clear();
                     message="";
                     link=Link.Start(guest,null,log);
@@ -100,7 +187,7 @@ public sealed partial class Mod
             }
             if(message!="") ImGui.Text(message);
             ImGui.Separator();
-            ImGui.Text("Watchmates 0.4.1 by celticarms | MIT");
+            ImGui.Text("Watchmates 0.20.0 by celticarms | MIT");
             ImGui.Text("BRUTAL game development framework is");
             ImGui.Text("Copyright (c) 2024 Ahwoo Limited.");
         }

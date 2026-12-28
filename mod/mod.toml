@@ -1,6 +1,6 @@
 id = "watchmates"
 name = "Watchmates"
-version = "0.4.1"
+version = "0.20.0"
 author = "celticarms"
-description = "Direct IP co-op test for up to eight players. Temporary UPnP and private join codes. Independent simulations."
+description = "Direct IP co-op preview. Independent snapshot streaming, asynchronous checkpoints and adaptive motion interpolation. Use a private test save."
 assets = []

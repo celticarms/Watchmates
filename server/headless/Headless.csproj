@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.20.0</Version>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <Nullable>annotations</Nullable>
+    <AssemblyName>Watchmates.Headless</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="../../refs/*.dll" Exclude="../../refs/0Harmony.dll" Private="false" />
+    <Reference Include="../../refs/0Harmony.dll" />
+    <Compile Include="../../WorldSync.cs;../../Simulation.cs;../../Direct.cs;../../Gateway.cs;../../Helm.cs;../../Movement.cs;../../Link.cs;../../Menu.cs;../../Mod.cs;../../Orders.cs;../../Dedicated.cs" />
+  </ItemGroup>
+</Project>
+
