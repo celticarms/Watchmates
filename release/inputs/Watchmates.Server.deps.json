@@ -6,7 +6,7 @@
   "compilationOptions": {},
   "targets": {
     ".NETCoreApp,Version=v10.0": {
-      "Watchmates.Server/0.31.0": {
+      "Watchmates.Server/0.32.0": {
         "runtime": {
           "Watchmates.Server.dll": {}
         }
@@ -14,7 +14,7 @@
     }
   },
   "libraries": {
-    "Watchmates.Server/0.31.0": {
+    "Watchmates.Server/0.32.0": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

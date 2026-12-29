@@ -36,7 +36,7 @@ public sealed partial class Mod
 
     // Only the game thread touches the simulation. The native exporter owns its
     // snapshot until InFlight clears. The next capture waits for durable publication.
-    sealed class Checkpoints(string store)
+    sealed class Checkpoints(string store,SaveExtras extras)
     {
         readonly string path=Path.GetFullPath("Saves/Network/world.save");
         readonly List<TaskCompletionSource<byte[]>> waiting=[];
@@ -89,8 +89,9 @@ public sealed partial class Mod
                 if(Busy)Thread.Sleep(3);
             }
         }
-        static byte[] Publish(string path,string store)
+        byte[] Publish(string path,string store)
         {
+            extras.Append(path);
             if(new FileInfo(path).Length is <=0 or >33554432)throw new InvalidDataException("Checkpoint exceeds limit.");
             var bytes=File.ReadAllBytes(path);
             using(var archive=new System.IO.Compression.ZipArchive(new MemoryStream(bytes))) {
@@ -148,7 +149,7 @@ public sealed partial class Mod
         if(create){
             if(workers!=2)throw new InvalidOperationException("Expected two crew.");
             GameManager.GameSpeed=GameSpeed.Paused;
-            var seed=new Checkpoints(args[4]);
+            var seed=new Checkpoints(args[4],new SaveExtras("Saves/Test/world.save"));
             seed.Start(null);
             seed.Drain(step);
             return 0;
@@ -165,7 +166,7 @@ public sealed partial class Mod
         string statePath=Environment.GetEnvironmentVariable("WM_STATE")??args[2]+".watchmates";
         long due=Environment.TickCount64+60000;
         bool dirty=false;
-        var checkpoints=new Checkpoints(statePath);
+        var checkpoints=new Checkpoints(statePath,new SaveExtras("Saves/Test/world.save"));
         if (network)
         {
             if (workers == 0) throw new InvalidOperationException("No living crew workers in this save.");

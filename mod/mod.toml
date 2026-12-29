@@ -1,6 +1,6 @@
 id = "watchmates"
 name = "Watchmates"
-version = "0.31.0"
+version = "0.32.0"
 author = "celticarms"
 description = "Direct IP co-op preview. Independent snapshot streaming, asynchronous checkpoints and adaptive motion interpolation. Use a private test save."
 assets = []

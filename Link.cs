@@ -244,6 +244,7 @@ partial class Link(Settings cfg, Action<string> log)
             if(p.Worker!=0)log($"Assigned crew {p.Worker} to seat {members.IndexOf(p)+1}");
         }
         foreach(var member in members)Assign(member);
+        bool publishCommand=false;
         for (int n=0;n<MaxPlayers && RosterUpdate==null && pending.TryDequeue(out var call);n++)
         {
             var peer = call.Peer;
@@ -355,6 +356,10 @@ partial class Link(Settings cfg, Action<string> log)
                         (workers.Contains(order.Target) && order.Target!=id)))continue;
                 }
                 bool ok=apply(order);
+                // Flush one authoritative update per simulation tick for interactive orders.
+                // Keep periodic helm refreshes on the ordinary movement schedule.
+                if(Persistent && order.Kind is "move" or "sleep" or "operate-helm" or "station" or "harvest" or "area")
+                    publishCommand=true;
                 if(Persistent && order.Kind is "trade" or "build" or "demolish" or "area" or "station"){
                     if(peer.Orders.Count<256)peer.Orders.Enqueue(new(order.Kind+"-result",Mode:ok?1:0));
                 }else if(Persistent && order.Kind=="hire"){
@@ -392,7 +397,7 @@ partial class Link(Settings cfg, Action<string> log)
         if(createdSailor)return;
         if((Persistent || Streaming) && members.Count!=0){
             long stamp=Environment.TickCount64;
-            if(Persistent && stamp<publishAt)return;
+            if(Persistent && !publishCommand && stamp<publishAt)return;
             if(Persistent)publishAt=stamp+30;
             var values=capture();
             var shared=Persistent?snapshot?.Invoke():null;
@@ -412,7 +417,7 @@ partial class Link(Settings cfg, Action<string> log)
                 if(Persistent && currentWorld is {Sailors:null} && socket!=null &&
                    member.Motion?.Offer(socket,currentWorld,stamp)==true &&
                    currentWorld.State==null && member.Orders.Count==0 && speed==member.LastSpeed &&
-                   stamp-member.LastReliable<100 &&
+                   !publishCommand && stamp-member.LastReliable<100 &&
                    member.Offered!=null && values.AsSpan().SequenceEqual(member.Offered))continue;
                 var orders=member.Orders.Take(32).ToArray();
                 var frame=new Packet(current, Persistent?values:baseline!, values,orders,
@@ -645,11 +650,11 @@ partial class Link(Settings cfg, Action<string> log)
                 using var pulse=CancellationTokenSource.CreateLinkedTokenSource(loading.Token);
                 pulse.CancelAfter(TimeSpan.FromSeconds(35));
                 bool loaded=ready.Task.IsCompletedSuccessfully;
-                byte readyFlag=(Persistent || Streaming)?(byte)31:(byte)1;
+                byte readyFlag=(Persistent || Streaming)?(byte)32:(byte)1;
                 flag[0]=loaded?readyFlag:(byte)0;
                 await stream.WriteAsync(flag,pulse.Token);
                 await stream.ReadExactlyAsync(flag,pulse.Token);
-                if(flag[0]!=0 && flag[0]!=readyFlag)throw new IOException("Watchmates version mismatch. Use 0.31.0 on both ends.");
+                if(flag[0]!=0 && flag[0]!=readyFlag)throw new IOException("Watchmates version mismatch. Use 0.32.0 on both ends.");
                 if(loaded && flag[0]==readyFlag) break;
                 await Task.Delay(200,ct);
             }

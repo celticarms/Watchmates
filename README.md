@@ -1,6 +1,10 @@
-# Watchmates 0.31.0 | Dedicated host preview
+# Watchmates 0.32.0 | Dedicated host preview
 
-For two Windows clients, run Start-WindowedClient.ps1 -Side both -Loader <path-to-TorpediaML.exe> -WorkingDirectory <game-directory>. Join on the left first. The right window opens after the first world update. Select different player profiles. Each side uses a separate settings file after mod startup. Use matching 0.31.0 clients and server. The ping display reports raw TLS round trips independently of game ticks.
+[Download the client or dedicated server](https://github.com/celticarms/Watchmates/releases/tag/0.32.0). Update all players and the server together.
+
+Version 0.32.0 sends interactive order updates sooner and preserves mod data in headless checkpoints. See [the release notes](release/notes.md) for installation and compatibility.
+
+For two Windows clients, run Start-WindowedClient.ps1 -Side both -Loader <path-to-TorpediaML.exe> -WorkingDirectory <game-directory>. Join on the left first. The right window opens after the first world update. Select different player profiles. Each side uses a separate settings file after mod startup. Use matching 0.32.0 clients and server. The ping display reports raw TLS round trips independently of game ticks.
 
 On Windows, keep the joining window focused until the initial checkpoint opens. Watchmates waits for a stable window before loading. Existing players can continue receiving updates in the background.
 
@@ -24,7 +28,7 @@ On the headless host, spray and shallow water on deck no longer drain a worker's
 
 The client blends motion prediction into each new segment and keeps loose stacks relative to the rendered deck. Small deck corrections interpolate over 100 ms. A new drop or a large correction takes effect immediately.
 
-Use matching 0.31.0 builds for dedicated play. Loose deck items follow the ship from the inventory snapshot's capture position. Replicas update both the item transform and its physics body. Loose items resting in hull cells remain visible to cargo reconciliation even when the game returns no room for the cell. Entering or leaving a bed cancels the previous walk interpolation.
+Use matching 0.32.0 builds for dedicated play. Loose deck items follow the ship from the inventory snapshot's capture position. Replicas update both the item transform and its physics body. Loose items resting in hull cells remain visible to cargo reconciliation even when the game returns no room for the cell. Entering or leaving a bed cancels the previous walk interpolation.
 
 For the [native Linux compatibility test](LINUX.md), use the Debian setup instructions.
 
@@ -66,7 +70,7 @@ If UPnP is unavailable, LAN hosting still works. **Manual forwarding** builds a 
 
 ## Test limits
 
-The 0.31.0 headless host sends the current world to authenticated guests and resumes when any client enters the world. Later joins do not hold the simulation while they load. The empty world pauses. An offline sailor keeps their owner and returns to normal crew duties, releasing manual movement and helm orders. Use Join Game and wait for the server world. A guest receives the full private save. Only join trusted hosts and share the invite with trusted players. Keep a backup and use a disposable seed.
+The 0.32.0 headless host sends the current world to authenticated guests and resumes when any client enters the world. Later joins do not hold the simulation while they load. The empty world pauses. An offline sailor keeps their owner and returns to normal crew duties, releasing manual movement and helm orders. Use Join Game and wait for the server world. A guest receives the full private save. Only join trusted hosts and share the invite with trusted players. Keep a backup and use a disposable seed.
 
 With a persistent headless host, the guest skips the local StepWorld loop after loading. The server runs AI and physics, validates build requests, resolves supported inventory transfers and supplies the mission journal. It sends worker and NPC motion and task labels each network tick and updates structures, blueprints, cargo, damage, water and the journal about every 200 ms. The guest applies deaths and construction results from these snapshots. UI, drawing and local animation still run on the guest.
 
@@ -76,7 +80,7 @@ This preview does not replicate every task animation, equipment slot, interactiv
 
 Local tests cover direct TLS, eight participants, bad credentials, disconnects, invite parsing, and simulated router responses. Actual gameplay, real router compatibility, and cross-network connectivity remain unverified.
 
-## Network updates in 0.31.0
+## Network updates in 0.32.0
 
 Upgrade both ends together. Direct connections use protocol 11, even though the private invite still starts with WM4. Old clients cannot read the new frames. The initial checkpoint uses the existing compressed save format.
 
@@ -96,31 +100,31 @@ The optional lobby relay retains its separate transport.
 
 On the Linux service, an administrator can create /run/watchmates/measure to log timing, positions and object identifiers for a test. Remove the marker afterwards. Keep the server log private because it also holds the invitation.
 
-## Carried items in 0.31.0
+## Carried items in 0.32.0
 
 Dedicated snapshots distinguish an item in a worker
 
 Use matching clients and server. Assign your worker to a resource deposit. The server checks worker ownership, availability and equipped tools, runs the game harvest task and replicates depleted deposits and cargo. This update does not generate deposits at empty ports.
 
-## Diving in 0.31.0
+## Diving in 0.32.0
 
-Install 0.31.0 on the dedicated host and each client. The host decides which equipment is active. Clients apply that selection after inventory transfers and refresh the character model when the selection changes. Tank air is separate from the crew member’s breath meter.
+Install 0.32.0 on the dedicated host and each client. The host decides which equipment is active. Clients apply that selection after inventory transfers and refresh the character model when the selection changes. Tank air is separate from the crew member’s breath meter.
 
 The Watchmates overlay shows the assigned worker’s gear and tank. LOW AIR starts at 25% remaining and CRITICAL at 10%. NO DIVING AIR means the submerged worker lacks a usable supply. Order the worker back to breathable air and refill the tank. The mod does not automatically surface divers.
 
-## Equipment and crafting in 0.31.0
+## Equipment and crafting in 0.32.0
 
-Run version 0.31.0 on both ends. Dedicated clients refresh clothing when equipment changes and restore body sprites when a sleeper leaves a bed. The host reports grid membership, immersion, head submersion and remaining breath. Carried gear stays associated with a swimming worker.
+Run version 0.32.0 on both ends. Dedicated clients refresh clothing when equipment changes and restore body sprites when a sleeper leaves a bed. The host reports grid membership, immersion, head submersion and remaining breath. Carried gear stays associated with a swimming worker.
 
 The vessel shares its manufacturing queues. Add a task, wait for its row to appear, select the recipe and activate it. Orders travel over the reliable connection. The server controls the ingredients, job progress and output. A crew member must be available for the work. The operator can differ from the player who placed the order.
 
-## Movement in 0.31.0
+## Movement in 0.32.0
 
 Move Here preserves deck coordinates while the vessel moves. The server checks whether the worker can stand at the target and reach it. For a blocked deck tile it also tries the surface one cell above. A refusal leaves the existing task alone.
 
 When undocking, watch the chains retract. Each client rebuilds the links on transitions and clears them when the clamp is stowed. Held steering refreshes every 80 ms. Changes and releases go through immediately. The server drops stale steering after 350 ms.
 
-Use matching 0.31.0 clients and persistent servers. Allow TCP and UDP on the configured IPv4 game port (default 47381). TCP is required. UDP is optional and may need separate forwarding. No extra invite is needed.
+Use matching 0.32.0 clients and persistent servers. Allow TCP and UDP on the configured IPv4 game port (default 47381). TCP is required. UDP is optional and may need separate forwarding. No extra invite is needed.
 
 Steering commands remain reliable. Movement updates now include throttle, operator and station readiness from the same server tick. Changing operators clears held input. A low helm can still lose its operator when waves cover the controls. Raise the helm above the waterline and provide ladder access. Existing ships are not modified automatically.
 
@@ -128,7 +132,7 @@ After the TLS join, each client registers its UDP endpoint using a fresh session
 
 The overlay shows server ping over TLS and a separate movement indicator. UDP timing includes the wait for the next snapshot. Reliable snapshots continue during UDP operation and return to full frequency if acknowledgements stop. A blocked UDP port can show TCP throughout a session. Both paths require the TLS connection to stay open.
 
-## Personal crew in 0.31.0
+## Personal crew in 0.32.0
 
 On a persistent dedicated server each new profile can choose an unreserved living worker by traits and skills. The server reserves that worker across disconnects and restarts. The game selects your worker on join. Close the inventory panel if it covers the Watchmates overlay. Use Select my crew to return to your character. Movement orders, sleep, helm assignment, work priorities, schedules and personal inventory transfers are restricted to your worker. Only the helm operator's player can steer. Construction, dock controls, common storage and missions are shared. Native AI and needs remain active.
 
@@ -138,14 +142,14 @@ Keep the private keys in %LOCALAPPDATA%\Watchmates\Profiles\player-N.pk8 backed 
 
 Set WM_START_CREW to 2 through 8 to bring a fresh seed up to that many workers on first startup. Choose a separate WM_STATE path for each test. Existing checkpoints retain their own roster. For offline preparation, pass --create-crew followed by a new output filename after the seed argument to write a two-worker copy from a one-worker seed.
 
-### Shared port and construction orders in 0.31.0
+### Shared port and construction orders in 0.32.0
 
-Assigned players can submit purchases, sales, hires, blueprints and demolition requests. The host checks the draft against current prices, available stock and funds. Wait for confirmation before editing the next trade. A blueprint confirmation means placement succeeded. Crew still need time and materials to finish the work. Port hires normally update the roster without reloading. The host sends balances and port quantities alongside the world state. Use matching 0.31.0 clients and servers.
+Assigned players can submit purchases, sales, hires, blueprints and demolition requests. The host checks the draft against current prices, available stock and funds. Wait for confirmation before editing the next trade. A blueprint confirmation means placement succeeded. Crew still need time and materials to finish the work. Port hires normally update the roster without reloading. The host sends balances and port quantities alongside the world state. Use matching 0.32.0 clients and servers.
 Use More → Stow All to request cleanup of loose cargo on the player vessel. The server queues native stow orders. Free crew and suitable storage are still required.
 
 On first join, select a name to review traits and skill levels, then choose Play as to reserve that sailor. Spectate for now leaves the worker available. Use Choose crew to return. Existing profile owners reconnect automatically. If nobody is free, create a new sailor when space permits or wait for another hire. Use More → Stow All to request native cleanup jobs for loose cargo.
 
-### New sailors in 0.31.0
+### New sailors in 0.32.0
 
 On a streaming server, an unassigned profile can choose Create new sailor while fewer than eight living workers are aboard the roster. Review the server-generated traits and 14 skill levels, enter an optional name, or reroll the entire character. Rerolls keep your typed name. Create and play adds one starting sailor without charging a hiring fee, reserves it for your profile and sends the new sailor and their starting outfit to connected clients in place. If a client cannot match the new roster, it requests a fresh checkpoint. Unconfirmed rolls expire on disconnect. Returning owners keep their sailor. Use trusted invites since new profiles can add crew.
 

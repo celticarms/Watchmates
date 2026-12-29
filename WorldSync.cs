@@ -467,7 +467,14 @@ public sealed partial class Mod
                    (a.X!=a.ToX || a.Y!=a.ToY || a.Agent is Human {IsWorker:true}))
                 {
                     bool riding=a.Agent is Human {IsWorker:true,OnPlayerVessel:true};
-                    a.Agent.Teleport(new WorldPosition(a.X+(a.ToX-a.X)*t+(riding?dx:0),a.Y+(a.ToY-a.Y)*t+(riding?dy:0)));
+                    // Show the owner's confirmed walk earlier. Only lead a small, continuous
+                    // deck step; never guess a route through walls or predict a task.
+                    float blend=t;
+                    if(riding && !paused && a.Agent.ReferenceId==link.Character &&
+                       actorTasks.GetValueOrDefault(link.Character)=="MoveToTask" &&
+                       Math.Abs(a.ToX-a.X)<.5f && Math.Abs(a.ToY-a.Y)<.5f)
+                        blend=Math.Min(1f,t*1.65f);
+                    a.Agent.Teleport(new WorldPosition(a.X+(a.ToX-a.X)*blend+(riding?dx:0),a.Y+(a.ToY-a.Y)*blend+(riding?dy:0)));
                 }
             if(paused || elapsed>=Math.Min(120,m.Duration+60))motion=null;
             if(t<1)smoothFrames++;

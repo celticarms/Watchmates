@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Net;
 using System.Net.Sockets;
 
+SaveExtrasTest.Run();
 var gate=new JoinWindow();
 if(gate.Ready(0,false,100,100) || gate.Ready(400,true,100,100) || gate.Ready(600,true,100,100) ||
    gate.Ready(800,true,200,100) || gate.Ready(1000,true,200,100) || gate.Ready(1150,false,200,100) ||
