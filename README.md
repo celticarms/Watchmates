@@ -155,3 +155,7 @@ On a streaming server, an unassigned profile can choose Create new sailor while 
 
 ### Dedicated server orders
 Use matching builds with the Orders patch. Bailout, firefighting, stowing, cancellation, harvesting, salvage, attack and demolition selections go to the server. A processed selection may contain no eligible target. The server checks the grid and limits each selection to 4,096 cells. Single-click demolition still targets a specific structure. Stow All applies to loose stacks. Return to Stations and Crew to Bed address your own sailor. A sailor already aboard without a usable assigned station can receive a station unavailable message.
+
+## Acknowledgments
+
+Special thanks to **PanzerKadaver**, creator of [Mod Persistent Data](https://github.com/PanzerKadaver/Torpedia-Modding/releases/tag/mod-persistent-data-1.1.0), for establishing the XML save-data convention that inspired Watchmates' native persistent data support. Watchmates uses an independent implementation designed for compatibility with this convention.
